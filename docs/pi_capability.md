@@ -248,3 +248,35 @@ Week 2 能力预检发现的主要兼容性问题是：
 这会阻塞当前基于目标内核 BTF 生成 `vmlinux.h` 的标准 CO-RE 流程，但不会阻塞底层 eBPF 与 tracepoint 能力。
 
 后续 ARM64 部署阶段需要显式加入 BTF / CO-RE 能力检测与 fallback 方案，确保当目标系统缺少 BTF 时，程序能够给出明确提示或采用兼容路径，而不是静默失败。
+
+## W4 Issue #42：ARM64 daemon 与 CLI 验收
+
+原厂内核 `6.18.39+rpt-rpi-v8` 未导出 `/sys/kernel/btf/vmlinux`，构建配置为 `CONFIG_DEBUG_INFO_NONE=y`。匹配的 `rpi-v8-dbg` 包有符号表，但无 DWARF 类型信息及 `.BTF` 段，实测 `pahole` 无法生成外部 BTF。
+
+内核在 Ubuntu WSL 上交叉编译。源码固定为 Raspberry Pi 的 `stable_20261103`（提交 `0b41724521c9adf5399409d02aece6c1df0a4432`）。以原内核配置为基线，启用 `CONFIG_DEBUG_INFO_DWARF5=y`、`CONFIG_DEBUG_INFO_BTF=y`，用 `ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-` 构建镜像、模块和设备树。测试机的候选内核 `6.18.60-v8-kylinrca-btf+` 使用同版本的模块和 initramfs，并通过已配置的 `tryboot.txt` 用 `sudo reboot '0 tryboot'` 一次启动。普通重启仍使用原厂内核。其他设备需要先部署适配硬件的 BTF 内核及配套启动文件。
+
+应用在 Pi 上原生构建，要求 64 位用户空间、带 BPF 后端的 Clang、CMake、bpftool、pkg-config 和本机 libbpf 开发包。脚本从运行内核的 BTF 生成 `vmlinux.h`，缺少可读 BTF 时以退出码 2 提示启动支持 BTF 的内核。CMake 在 ARM64 使用 `__TARGET_ARCH_arm64`，在 x86_64 使用 `__TARGET_ARCH_x86`。BPF 对象为 BPF 字节码，daemon 和 CLI 为目标机的 ELF。CO-RE 依据目标内核 BTF 完成字段重定位。已知系统调用名称使用本机 `<sys/syscall.h>` 中的 `SYS_*` 常量，未收录编号显示 `unknown`。本次覆盖原生 ARM64 调用 ABI，32 位兼容进程的调用编号未单独验证。
+
+默认构建四个探针。只验收 Syscall 和 CPU 时，在仓库根目录执行：
+
+~~~bash
+bash scripts/build_arm64.sh --core-only
+ctest --test-dir build --output-on-failure
+
+work=$(mktemp -d)
+printf 'enable_lock=false\nenable_io=false\nsocket_path=%s\n' "$work/kylinrca.sock" > "$work/core.conf"
+printf '%s\n' "$work/kylinrca.sock"
+sudo ./build/kylinrcad --config "$work/core.conf"
+~~~
+
+在另一个终端用 `sudo ./build/kylinrca_client --socket <上面打印的路径> status` 查询，再用 `top`、`report` 检查快照。运行 `sudo ./build/kylinrca_syscall_pid_test` 可核对原生调用编号、PID/TID 和自过滤。核心构建若配置启用了省略的模块，daemon 会在挂载前指出需要关闭的开关。探针绝对路径由 CMake 从实际构建目录传给可执行文件。需要四个探针时，重新执行默认构建。
+
+2026-11-29 在 `main` 基线 `35b2ef9` 加本次修复上完成技术验收：
+
+- Pi 3 Model B+，`aarch64`、64 位用户空间，运行 `6.18.60-v8-kylinrca-btf+`，运行内核 BTF 约 5.1 MiB。Clang 19.1.7、bpftool 7.7.0、libbpf 开发包 1.5.0。
+- ARM64 核心构建只生成 `syscall.bpf.o` 和 `cpu.bpf.o`。用 `file` 确认 daemon、CLI 均为 AArch64 ELF，CTest **20/20** 通过。
+- daemon 从 `/tmp` 启动，成功加载并挂载 Syscall、CPU 探针。CLI 三个查询均成功，四个窗口内消费 14,188 条 Syscall 和 1,211 条 CPU 事件，退出后清理了 Socket。独立 Syscall 实测通过编号、身份和自过滤检查。
+- 启用核心构建中省略的 Lock 或 I/O 时，启动会报错并指出对应配置项。在独立挂载命名空间隐藏 BTF 后重新执行构建，脚本输出缺失的路径和内核版本，返回退出码 2。
+- Ubuntu x86_64 默认构建 CTest **23/23**，核心构建 CTest **20/20**。当前轮次覆盖统一 daemon 的核心采集和查询，树莓派默认内核及长期运行未纳入此次验证。
+
+技术验收日志位于本地 `build/issue42-evidence/`，实机工作目录为 `~/pi-btf-work/issue42-main-35b2ef9/`。Issue 要求的 A 方 Review 由队友独立完成。

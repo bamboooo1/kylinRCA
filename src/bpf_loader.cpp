@@ -23,7 +23,7 @@ static void handle_signal(int)
 
 int main()
 {
-    const char* bpf_object_path = "build/syscall.bpf.o";
+    const char* bpf_object_path = KYLINRCA_SYSCALL_BPF_OBJECT;
 
     // 1. 打开 BPF ELF object
     struct bpf_object* obj = bpf_object__open_file(bpf_object_path, nullptr);
