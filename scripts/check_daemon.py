@@ -386,6 +386,87 @@ def run_socket_case(build, run_directory):
     return summary
 
 
+
+def run_pi_core_case(build, directory):
+    """在具备 BPF 权限的 Pi 上启动核心 daemon，经 CLI 核对负载及结果，失败时保留证据并清理进程。"""
+    directory.mkdir()
+    socket_path = directory / "daemon.sock"
+    (directory / "daemon.conf").write_text(
+        f"socket_path={socket_path}\nwindow_ms=500\n"
+        "enable_syscall=true\nenable_cpu=true\nenable_lock=false\nenable_io=false\n"
+    )
+    summary = {"passed": False, "modules": dict(syscall=True, cpu=True, lock=False, io=False)}
+    daemon = None
+    workloads = []
+    try:
+        # 独立探针测试核对原始事件的 PID、TID 和耗时，统一 daemon 的报告按进程聚合。
+        identity = subprocess.run([str(build / "kylinrca_syscall_pid_test")],
+                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+        (directory / "syscall-events.log").write_text(identity.stdout)
+        require(identity.returncode == 0, "原始 Syscall 事件校验失败")
+        daemon = start_daemon(build, directory, "daemon")
+        baseline = query(socket_path, "status")["data"]
+        syscall_load = subprocess.Popen([sys.executable, "-c",
+            'import os,time\nfd=os.open("/dev/null",os.O_WRONLY)\n'
+            'end=time.monotonic()+6\nwhile time.monotonic()<end:\n'
+            ' os.write(fd,b"x"); time.sleep(.001)\nos.close(fd)'])
+        workloads.append(syscall_load)
+        cpu_load = subprocess.Popen([sys.executable, "-c",
+            'import time\nend=time.monotonic()+6\nwhile time.monotonic()<end:\n sum(range(20000))'])
+        workloads.append(cpu_load)
+        summary["workload_pids"] = {"syscall": syscall_load.pid, "cpu": cpu_load.pid}
+        evidence = {}
+        deadline = time.monotonic() + 8
+        with (directory / "cli-queries.jsonl").open("w") as log:
+            while time.monotonic() < deadline:
+                replies = {}
+                for command in ("status", "top", "report"):
+                    reply = json.loads(run([str(build / "kylinrca_client"),
+                                            "--socket", str(socket_path), command]))
+                    require(reply["ok"] and reply["command"] == command, "CLI 查询失败：" + command)
+                    log.write(json.dumps(reply) + "\n")
+                    replies[command] = reply["data"]
+                status, top, report = (replies[key] for key in ("status", "top", "report"))
+                require(status["pid"] == daemon.pid and status["state"] == "running"
+                        and status["modules"] == summary["modules"], "CLI 模块状态与实际配置不符")
+                require(all(frame[m] is None for frame in (top, report) for m in ("lock", "io")),
+                        "已禁用的模块返回了数据")
+                if report["syscall"] is not None:
+                    for process in report["syscall"]["summary"]["processes"]:
+                        if process["pid"] == syscall_load.pid:
+                            for entry in process["syscalls"]:
+                                if (entry["name"] == "write" and entry["count"] > 0
+                                        and 0 < entry["avg_duration_ns"] <= entry["max_duration_ns"]):
+                                    evidence["syscall"] = entry
+                if top["cpu"] is not None and report["cpu"] is not None:
+                    for entry in top["cpu"]["items"]:
+                        if (entry["pid"] == entry["tid"] == cpu_load.pid and entry["usage_percent"] > 0
+                                and entry["runtime_valid"] and entry["runtime_ns"] > 0
+                                and report["cpu"]["received_events"] > 0):
+                            evidence["cpu"] = entry
+                if (len(evidence) == 2 and status["completed_windows"] > baseline["completed_windows"]
+                        and all(status["processed_events"][m] > baseline["processed_events"][m]
+                                for m in evidence)):
+                    break
+                time.sleep(.2)
+            else:
+                raise RuntimeError("未取得两个目标负载的有效分析结果，查看 CLI 查询日志")
+        for workload in workloads:
+            require(workload.wait(timeout=10) == 0, "轻量负载执行失败")
+        daemon.send_signal(signal.SIGTERM)
+        require(daemon.wait(timeout=10) == 0 and not socket_path.exists(), "daemon 退出或 Socket 清理失败")
+        summary.update(passed=True, evidence=evidence, status=status, socket_removed=True)
+    except BaseException as error:
+        summary["error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        for workload in workloads:
+            stop_monitor(workload)
+        stop_monitor(daemon)
+        save(directory / "summary.json", summary)
+    return summary
+
+
 def run_io_case(output, args):
     """执行一轮真实验收并返回结果字典。
 
@@ -637,7 +718,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--suite", choices=("all", "socket", "config", "io", "modes"), default="all")
+    parser.add_argument("--suite", choices=("all", "socket", "config", "io", "modes", "pi-core"), default="all")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--threshold-us", type=int, default=100, help="仅调整临时 loop 验收阈值，产品默认仍为 10ms")
     parser.add_argument("--min-samples", type=int, default=10)
@@ -673,6 +754,8 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     print("验证记录：" + str(output), flush=True)
     try:
+        if arguments.suite == "pi-core":
+            summary["cases"]["pi-core"] = run_pi_core_case(arguments.build, output / "pi-core")
         if arguments.suite in ("all", "socket"):
             summary["cases"]["socket"] = run_socket_case(arguments.build, output / "socket")
             print("PASS Socket、热点、runtime、重启与退出清理", flush=True)
