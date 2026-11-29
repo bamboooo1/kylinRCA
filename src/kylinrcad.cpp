@@ -109,6 +109,16 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
         return 1;
     }
 
+    // 若配置要求当前构建未提供的探针，在挂载前报错，避免静默降级。
+    if (config.enable_lock && KYLINRCA_LOCK_BPF_OBJECT[0] == '\0') {
+        runtime_log.log(LogLevel::Error, "lock", "Probe omitted by core-only build; set enable_lock=false");
+        return 1;
+    }
+    if (config.enable_io && KYLINRCA_IO_BPF_OBJECT[0] == '\0') {
+        runtime_log.log(LogLevel::Error, "io", "Probe omitted by core-only build; set enable_io=false");
+        return 1;
+    }
+
     EventQueue queue;//把主线程收到的数据交给分析线程
 
     //分别持有对应的 BPF 对象和挂载连接
