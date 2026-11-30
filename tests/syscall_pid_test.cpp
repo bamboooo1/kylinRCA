@@ -86,10 +86,12 @@ int receive(void* opaque, void* data, size_t size)
             event.header.timestamp_ns < call.before_ns || event.header.timestamp_ns > call.after_ns)
             continue;
         ++call.seen;
-        call.correct = call.correct && event.header.pid == call.pid && event.header.tid == call.tid;
+        // 使用同一单调时钟核对探针耗时，要求它为正且落在用户态包围调用的区间内。
+        call.correct = call.correct && event.header.pid == call.pid && event.header.tid == call.tid &&
+                       event.duration_ns > 0 && event.duration_ns <= call.after_ns - call.before_ns;
         std::cout << "[SYSCALL PID] expected_pid=" << call.pid << " expected_tid=" << call.tid
                   << " event_pid=" << event.header.pid << " event_tid=" << event.header.tid
-                  << " syscall_id=" << event.syscall_id << " ret=" << event.ret << '\n';
+                  << " syscall_id=" << event.syscall_id << " duration_ns=" << event.duration_ns << " ret=" << event.ret << '\n';
     }
     return 0;
 }

@@ -280,3 +280,69 @@ sudo ./build/kylinrcad --config "$work/core.conf"
 - Ubuntu x86_64 默认构建 CTest **23/23**，核心构建 CTest **20/20**。当前轮次覆盖统一 daemon 的核心采集和查询，树莓派默认内核及长期运行未纳入此次验证。
 
 技术验收日志位于本地 `build/issue42-evidence/`，实机工作目录为 `~/pi-btf-work/issue42-main-35b2ef9/`。Issue 要求的 A 方 Review 由队友独立完成。
+
+## W4 Issue #43：Pi 首次部署和实采
+
+本流程复用 #42 的 ARM64 原生构建和已部署的 BTF 内核。验收从 Git 提交检出源码，在 Pi 上生成 `vmlinux.h`、编译 daemon 与 CLI，并以短时 Python 负载验证 Syscall 和 CPU。验收进程退出后会清理本轮 Socket。
+
+### 设备和连接
+
+使用 64 位 ARM 用户空间及可读的 `/sys/kernel/btf/vmlinux`。本次设备是 Raspberry Pi 3 Model B+，运行 `6.18.60-v8-kylinrca-btf+`。使用已配置候选内核的测试机时，如普通重启回到了旧内核，按 #42 的步骤试启动并重新 SSH 登录。在 Debian 13 上准备 Git、Bash、Python 3、C/C++ 编译器、CMake、Clang、bpftool、pkg-config 和 libbpf 开发包。核心验收的两个负载由 Python 标准库执行。
+
+先让 Pi 和电脑连接同一个手机热点。Pi 终端执行：
+
+~~~bash
+sudo nmcli --ask device wifi connect "手机热点名称"
+hostname -I
+~~~
+
+电脑终端执行 `ssh bamboooo@192.168.43.10`。地址以 Pi 上 `hostname -I` 的实际输出为准。
+
+### 同步与启动
+
+分支已推送时，可以在 Pi 上直接用 Git 检出：
+
+~~~bash
+git clone --branch feat/pi-first-deployment https://github.com/bamboooo1/kylinRCA.git kylinrca-pi
+cd kylinrca-pi
+~~~
+
+如果分支尚未推送，先在电脑仓库根目录打包分支提交，通过 SCP 传输。在本次验收中使用了这种方式：
+
+~~~bash
+mkdir -p build
+git bundle create build/pi-first-deployment.bundle feat/pi-first-deployment
+scp build/pi-first-deployment.bundle bamboooo@192.168.43.10:~/
+~~~
+
+在 Pi 上检出 bundle：
+
+~~~bash
+git clone --branch feat/pi-first-deployment ~/pi-first-deployment.bundle kylinrca-pi
+cd kylinrca-pi
+~~~
+
+以上两种同步方式任选一种。从检出的 Pi 仓库根目录，以普通用户执行：
+
+~~~bash
+git rev-parse HEAD
+uname -r
+test -r /sys/kernel/btf/vmlinux
+bash scripts/deploy_pi.sh
+~~~
+
+脚本先构建 `build/pi-deployment` 并运行 CTest，再通过 sudo 调用已有的 `check_daemon.py --suite pi-core`。该场景用临时配置启动 `kylinrcad`，通过实际的 `kylinrca_client` 向 Unix Socket 发送 `status`、`top`、`report`。它同时检查：
+
+- 独立探针收到的真实 Syscall 事件与测试进程的 PID、线程 TID 和原生返回值一致，耗时大于零并且落在用户态包围调用的时间区间内。
+- 统一 daemon 的累计报告包含目标进程写入 `/dev/null` 的次数及正的耗时。CPU 热点包含目标负载的 PID/TID、正的使用率和有效的 BPF 运行时间，CPU 报告包含真实采集的事件。
+- Lock 与 I/O 在 `status` 中为 `false`，在 `top` 和 `report` 中为 `null`。完成后 daemon 正常退出并清理 Socket。
+
+结果路径由脚本打印。根目录的 `environment.json` 记录检出 SHA 和内核，`results.json` 记录最终是否通过，`pi-core/` 包含启动配置、CLI 查询原文、原始 Syscall 事件和分场景汇总。失败时根据该目录中的日志排查。此流程用于首次部署验收，结束后不会留下 daemon 后台服务。
+
+### 2026-11-29 实机结果
+
+- 验收提交为 `42e1e4d0f465874ac56f0dc2e94aaff7ff9d3028`，通过 Git bundle 在 Pi 的新目录检出，验收时工作区干净。命令为 `JOBS=3 bash scripts/deploy_pi.sh`，退出码为 0。
+- Pi 使用 `6.18.60-v8-kylinrca-btf+`，`aarch64`、64 位用户空间，libbpf 开发包为 1.5.0。原生核心构建 CTest **20/20** 通过。Ubuntu 默认构建 CTest **23/23** 通过。
+- 一个原始 Syscall 样本的预期 PID/TID 与实际值均为 `3078/3079`，测得耗时 1,406 ns。CLI 的累计报告中，目标 `write` 的平均耗时为 2,515 ns，最大耗时为 10,937 ns。
+- CLI 的 CPU 热点匹配测试线程，使用率约为 99.6%，有效 BPF 运行时间为 521,918,088 ns。两个完成的窗口内，daemon 共消费 4,226 条 Syscall 事件和 2,147 条 CPU 事件。
+- 三个 CLI 查询全部通过，Lock、I/O 均显示为禁用，daemon 正常退出并清理了 Socket。原始日志归档于 Pi 的 `~/pi-btf-work/issue43-evidence.tar.gz`，构建与测试日志位于 `~/pi-btf-work/issue43-build-and-test.log`。
