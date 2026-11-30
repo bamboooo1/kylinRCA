@@ -96,6 +96,8 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase)
     settings.io.latency_threshold_ns = 5;
     settings.io.min_samples = 1;
     settings.cpu.high_usage_threshold_percent = 80.5;
+    const bool memory_phase = phase.rfind("memory_", 0) == 0;
+    settings.common.enable_memory = memory_phase;
     EventQueue queue;
     IoProbeHealth health;
     health.pending = 2;
@@ -105,7 +107,7 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase)
         settings.common.enable_lock = false;
         settings.common.enable_io = false;
     }
-    if (phase == "busy") {
+    if (phase == "busy" || memory_phase) {
         syscall_event historical_call{};
         historical_call.header.pid = 9999;
         historical_call.syscall_id = SYS_write;
@@ -151,6 +153,31 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase)
         second_process.threads = {{211, "tie", 87.5, true, 875'000'000, second_ns, 2000}};
         usage.processes = {second_process, first_process};
         queue.push(AnalysisTick{3 * second_ns, usage, health, false});
+        if (memory_phase) {
+            syscall_event pending_call{};
+            pending_call.header.pid = 99999;
+            pending_call.syscall_id = SYS_write;
+            pending_call.header.timestamp_ns = 3 * second_ns + 1;
+            pending_call.duration_ns = second_ns;
+            queue.push(pending_call);
+            // 在下一个公共 tick 前连续结算两个 Memory 样本，检查其它热点是否仍属于上次公共窗。
+            for (uint64_t index = 1; index <= 2; ++index) {
+                using State = MemoryReadingState;
+                AnalysisTick tick{};
+                tick.advance_window = false;
+                tick.timestamp_ns = 3 * second_ns + index * 250'000'000;
+                MemorySample sample{tick.timestamp_ns, {State::valid, 10'000}, {State::valid, 780},
+                                    {State::valid, 2400 * index}, {State::valid, 0}, {}};
+                if (phase == "memory_unavailable" && index == 2)
+                    sample.mem_available_kib = {State::read_failed};
+                sample.processes.state = ProcessScanState::complete;
+                sample.processes.rss = {{120, 2048}, {110, 2048}, {130, 0}};
+                tick.memory = std::move(sample);
+                queue.push(std::move(tick));
+                if (phase == "memory_baseline")
+                    break;
+            }
+        }
     } else if (phase == "tick_first_window" || phase == "tick_second_window" ||
                phase == "tick_catch_up") {
         // 模拟三轮记录先到，定时消息稍后才入队。恰好在边界的记录按各模块原规则归属。

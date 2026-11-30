@@ -12,7 +12,7 @@
 #include <vector>
 #include <utility>
 
-// 三类模块共用文本格式和数字校验；模块字段与诊断规则仍由各自解析器管理。
+// 各模块共用文本格式和数字校验；模块字段与诊断规则由各自解析器管理。
 namespace module_config {
 struct Field {
     std::string key, value;

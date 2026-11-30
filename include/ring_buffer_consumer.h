@@ -13,7 +13,7 @@ public:
 
     // 找到一个已加载 BPF 对象的 events 表，将其加入统一接收器；失败时返回 false。
     bool add(bpf_object* object);
-    // 主线程等待并消费可读事件，等待上限为给定毫秒数；返回 libbpf 处理结果或负错误码。
+    // 主线程按给定毫秒数等待并消费内核事件；无探针时只等待，失败返回负错误码。
     int poll(int timeout_ms);
     // 不额外等待，消费当前可读事件；在定时消息入队前及停止探针后调用。
     void drain();

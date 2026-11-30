@@ -18,7 +18,7 @@ struct AppConfig {
     bool enable_cpu = true;
     bool enable_lock = true;
     bool enable_io = true;
-
+    bool enable_memory = false;
 };
 
 class ConfigManager {

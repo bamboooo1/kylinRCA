@@ -4,6 +4,7 @@
 #include "cpu_analyzer.h"
 #include "event.h"
 #include "io_probe_reader.h"
+#include "memory_sample.h"
 
 #include <condition_variable>
 #include <cstddef>
@@ -17,7 +18,9 @@ struct AnalysisTick {
     uint64_t timestamp_ns;
     std::optional<CpuUsageObservation> cpu; //CpuUsageObservation 是这份数据的类型，里面有系统 CPU 使用率、各进程和线程的使用情况等。
     std::optional<IoProbeHealth> io; // 最近读取的 I/O 内核健康计数，关闭模块时为空。
-    bool final = false; // 退出前的最后一条定时消息，要求 I/O 结算不足整窗的尾部数据。
+    bool final = false; // 退出前的最后一条定时消息，要求 Lock 和 I/O 结算尾窗。
+    std::optional<MemorySample> memory = std::nullopt; // 没到 Memory 采样期限时为空；读数失败时仍携带样本状态。
+    bool advance_window = true; // 仅 Memory 到期时为 false，保留其他模块的窗口和最新结果。
 };
 
 //一条队列消息在某一时刻保存其中一种类型，并记录自己当前属于哪种类型。

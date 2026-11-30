@@ -17,8 +17,11 @@ enable_cpu=true
 enable_lock=true
 # I/O 已接入统一 daemon。
 enable_io=true
+# 按需开启基于 procfs 的 Memory。
+enable_memory=false
 
 # 模块专用参数分别传入，省略时保留已有默认值：
 # --cpu-config config/cpu.conf.example
 # --lock-config config/lock.conf.example
 # --io-config config/io.conf.example
+# --memory-config config/memory.conf.example

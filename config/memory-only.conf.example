@@ -1,0 +1,8 @@
+# 无需 BPF 权限即可运行 Memory 采集、分析、快照和 CLI。
+socket_path=/tmp/kylinrca-memory.sock
+window_ms=1000
+enable_syscall=false
+enable_cpu=false
+enable_lock=false
+enable_io=false
+enable_memory=true

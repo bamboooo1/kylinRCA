@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""用真实 daemon 和 CLI 验证 Memory 空闲、限额负载、告警、恢复与退出。"""
+
+import argparse
+import json
+from pathlib import Path
+import resource
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from check_io_analyzer import require, save, stop_monitor
+
+
+MIB = 1024 * 1024
+WORKLOAD = """
+import os, resource, sys, time
+
+size = int(sys.argv[1])
+limit = size + 64 * 1024 * 1024
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+data = bytearray(size)
+for offset in range(0, size, os.sysconf("SC_PAGE_SIZE")):
+    data[offset] = 1
+time.sleep(15)
+"""
+
+
+def available_memory(load_bytes):
+    """在启动负载前检查系统和 cgroup v2 各级余量，返回用于选阈值的 KiB 读数。"""
+    fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    total_kib = int(fields["MemTotal"].split()[0])
+    available_kib = int(fields["MemAvailable"].split()[0])
+    require(available_kib * 1024 >= max(1024 * MIB, 4 * load_bytes),
+            "系统可用内存不足以安全运行验证负载")
+    cgroup_root = Path("/sys/fs/cgroup")
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if not line.startswith("0::"):
+            continue
+        group = cgroup_root / line[3:].lstrip("/")
+        for directory in (group, *group.parents):
+            if not directory.is_relative_to(cgroup_root):
+                break
+            current = directory / "memory.current"
+            if not current.is_file():
+                continue
+            for name in ("memory.max", "memory.high"):
+                limit_file = directory / name
+                if limit_file.is_file():
+                    limit = limit_file.read_text().strip()
+                    require(limit == "max" or int(limit) - int(current.read_text()) >= 4 * load_bytes,
+                            f"{limit_file} 的余量不足以安全运行验证负载")
+    return total_kib, available_kib
+
+
+def run_validation(args, output):
+    """顺序驱动四个阶段，保存每次 CLI 查询、阶段证据和退出结果，失败时仍回收子进程。"""
+    daemon = workload = None
+    result = {"passed": False}
+    socket_path = output / "daemon.sock"
+    try:
+        load_bytes = args.load_mib * MIB
+        total_kib, available_kib = available_memory(load_bytes)
+        _, hard_limit = resource.getrlimit(resource.RLIMIT_AS)
+        require(hard_limit == resource.RLIM_INFINITY or hard_limit >= load_bytes + 64 * MIB,
+                "当前 RLIMIT_AS 不足以运行验证负载")
+        trigger = (available_kib - load_bytes / 1024 / 2) / total_kib * 100
+        recovery = (available_kib - load_bytes / 1024 / 4) / total_kib * 100
+        common = output / "daemon.conf"
+        modules = dict.fromkeys(("syscall", "cpu", "lock", "io"), args.with_probes)
+        modules["memory"] = True
+        switches = "".join(f"enable_{name}={str(enabled).lower()}\n" for name, enabled in modules.items())
+        common.write_text(f"socket_path={socket_path}\nwindow_ms=1000\n" + switches)
+        rules = output / "memory.conf"
+        rules.write_text(f"sample_interval_ms=250\navailable_trigger_percent={trigger:.9f}\n"
+                         f"available_recovery_percent={recovery:.9f}\noom_available_percent=0\n")
+        daemon_command = [str(args.build / "kylinrcad"), "--config", str(common), "--memory-config", str(rules)]
+        cli = [str(args.build / "kylinrca_client"), "--socket", str(socket_path)]
+        load_command = [sys.executable, "-c", WORKLOAD, str(load_bytes)]
+        result.update(daemon_command=daemon_command, cli=cli, workload_command=load_command,
+                      load_mib=args.load_mib, trigger_percent=trigger, recovery_percent=recovery)
+
+        log_path = output / "daemon.log"
+        with (output / "daemon.json").open("w") as reports, log_path.open("w") as log:
+            daemon = subprocess.Popen(daemon_command, stdout=reports, stderr=log)
+        deadline = time.monotonic() + 10
+        # bind 会先创建路径，Ready 才表示 listen 和分析线程均已启动。
+        while "[daemon] Ready" not in log_path.read_text():
+            require(daemon.poll() is None, f"daemon 启动失败，见 {log_path}")
+            require(time.monotonic() < deadline, "等待 Socket 超时")
+            time.sleep(0.02)
+
+        samples = set()
+        query_count = 0
+        with (output / "queries.jsonl").open("w", buffering=1) as queries:
+            def wait_for_phase(name, matches):
+                """持续查询到阶段谓词成立。三个响应可能跨快照，使用时间戳确认所用窗口。"""
+                nonlocal query_count
+                until = time.monotonic() + 8
+                while time.monotonic() < until:
+                    frame = {}
+                    for command in ("status", "top", "report"):
+                        response = json.loads(subprocess.check_output([*cli, command], text=True, timeout=4))
+                        require(response["ok"] and response["command"] == command, "CLI 响应错误")
+                        frame[command] = response["data"]
+                        queries.write(json.dumps({"phase": name, "response": response}) + "\n")
+                        query_count += 1
+                    status = frame["status"]
+                    require(status["modules"] == modules, "daemon 模块状态与测试配置不符")
+                    sample = status["memory"]["sample"]
+                    if sample:
+                        samples.add(sample["end_ns"])
+                    # 只用同一份快照核对状态、热点与报告，避免恰好跨过一个采样点。
+                    if len({reply["updated_ns"] for reply in frame.values()}) == 1 and matches(frame):
+                        return frame
+                    time.sleep(0.04)
+                raise RuntimeError(f"等待 {name} 超时，见 {output / 'queries.jsonl'}")
+
+            def idle_is_healthy(frame):
+                """空闲期至少观察三个独立样本，健康快照需要可用率高于恢复线。"""
+                memory = frame["status"]["memory"]
+                return (len(samples) >= 3 and memory["state"] == "ok" and
+                        memory["sample"]["mem_available_percent"] >= recovery and not frame["report"]["diagnoses"])
+
+            idle = wait_for_phase("idle", idle_is_healthy)
+            result["idle"] = idle["status"]["memory"]["sample"]
+            available_memory(load_bytes)
+            with (output / "workload.log").open("w") as log:
+                workload = subprocess.Popen(load_command, stdout=log, stderr=log)
+
+            def load_is_reported(frame):
+                """仅在独立负载仍运行、系统告警有效且该 PID 有实际 RSS 时通过。"""
+                require(workload.poll() is None, f"负载提前退出，见 {output / 'workload.log'}")
+                top = frame["top"]["memory"]
+                return frame["status"]["memory"]["state"] == "ok" and top and any(
+                    entry["pid"] == workload.pid and entry["rss_kib"] >= load_bytes / 1024 * 0.9
+                    for entry in top["items"]
+                ) and any(
+                    diagnosis["type"] == "MEMORY_PRESSURE" and diagnosis["target"] == {"kind": "system"} and
+                    diagnosis["window"]["end_ns"] > result["idle"]["end_ns"] and
+                    diagnosis["evidence"]["mem_available_percent"] <= trigger + 1e-9
+                    for diagnosis in frame["report"]["diagnoses"]
+                )
+
+            loaded = wait_for_phase("load", load_is_reported)
+            result["load"] = loaded["status"]["memory"]["sample"]
+            result["diagnoses"] = loaded["report"]["diagnoses"]
+            result["workload_rss"] = next(item for item in loaded["top"]["memory"]["items"]
+                                          if item["pid"] == workload.pid)
+            stop_monitor(workload)
+            released_ns = time.monotonic_ns()
+            def load_is_recovered(frame):
+                """恢复需要停止负载后的新鲜有效样本，且报告中的告警已撤下。"""
+                memory = frame["status"]["memory"]
+                return (memory["state"] == "ok" and memory["sample"]["end_ns"] > released_ns and
+                        memory["sample"]["mem_available_percent"] >= recovery and not frame["report"]["diagnoses"])
+
+            recovered = wait_for_phase("recovered", load_is_recovered)
+            result.update(recovered=recovered["status"]["memory"]["sample"],
+                          cli_queries=query_count, distinct_memory_samples=len(samples))
+
+        stopped_at = time.monotonic()
+        daemon.send_signal(signal.SIGINT if args.sigint else signal.SIGTERM)
+        result["daemon_exit"] = daemon.wait(timeout=5)
+        result["shutdown_ms"] = round((time.monotonic() - stopped_at) * 1000)
+        result["socket_removed"] = not socket_path.exists()
+        require(result["daemon_exit"] == 0 and result["socket_removed"], "daemon 退出或 Socket 清理失败")
+        result["passed"] = True
+    except BaseException as error:
+        result["error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        stop_monitor(workload)
+        stop_monitor(daemon)
+        save(output / "results.json", result)
+
+
+def main():
+    """解析验证参数并创建独立记录目录；结果路径在运行前打印，失败时也能查日志。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=lambda path: Path(path).resolve(), default=Path("build").resolve())
+    parser.add_argument("--load-mib", type=int, default=256)
+    parser.add_argument("--with-probes", action="store_true", help="与四个 BPF 模块同启，需要探针权限")
+    parser.add_argument("--sigint", action="store_true", help="结束时使用 SIGINT")
+    args = parser.parse_args()
+    if not 32 <= args.load_mib <= 512:
+        parser.error("--load-mib must be between 32 and 512")
+    output = Path(tempfile.mkdtemp(prefix="kylinrca-memory-", dir="/tmp"))
+    print(f"验证记录 {output}", flush=True)
+    run_validation(args, output)
+    print("Memory 实采、CLI、恢复与清理验证通过")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,6 @@
 #include "daemon_snapshot.h"
 #include "json_reporter.h"
+#include "memory_snapshot_json.h"
 
 #include <algorithm>
 #include <iomanip>
@@ -14,9 +15,9 @@ namespace {
 
 constexpr std::size_t hotspot_limit = 10;
 
-// 根据实际启用模块和分析进度生成 status，计数包含已消费的四类事件，不包含 tick。
+// 根据模块开关、进度和 Memory 读数状态生成 status；事件计数只统计已消费的四类内核记录。
 std::string make_status_json(const kylinrca::AppConfig& settings,
-                             const AnalysisProgress& progress)
+                             const AnalysisProgress& progress, const MemorySnapshot& memory)
 {
     std::ostringstream output;
     output << std::boolalpha
@@ -27,11 +28,14 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
            << ",\"window_ms\":" << settings.window_ms
            << ",\"modules\":{\"syscall\":" << settings.enable_syscall
            << ",\"cpu\":" << settings.enable_cpu
-           << ",\"lock\":" << settings.enable_lock << ",\"io\":" << settings.enable_io << '}'
+           << ",\"lock\":" << settings.enable_lock << ",\"io\":" << settings.enable_io
+           << ",\"memory\":" << settings.enable_memory << '}'
            << ",\"processed_events\":{\"syscall\":" << progress.syscall_events
            << ",\"cpu\":" << progress.cpu_events
            << ",\"lock\":" << progress.lock_events
-           << ",\"io\":" << progress.io_events << "}}";
+           << ",\"io\":" << progress.io_events << "},\"memory\":";
+    write_memory_status(output, memory);
+    output << '}';
     return output.str();
 }
 
@@ -228,7 +232,8 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const CpuUsageObservation& cpu_window,
                                   const CpuAnalyzer& cpu_analysis,
                                   const LockAnalyzer& lock_analysis,
-                                  const IoSnapshot& io_state)
+                                  const IoSnapshot& io_state,
+                                  const MemorySnapshot& memory)
 {
     //创建一个叫 hotspots 的“文字收集器”，可以不断往里面追加内容
     std::ostringstream hotspots;
@@ -236,7 +241,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     hotspots << ",\"syscall\":";
     if (settings.enable_syscall && progress.completed_windows) {
         hotspots << "{\"window_start_ns\":" << progress.window_start_ns
-             << ",\"window_end_ns\":" << progress.updated_ns
+             << ",\"window_end_ns\":" << progress.window_end_ns
              << ",\"sort_by\":\"total_duration_ns_desc\",\"items\":";
         write_syscall_top(hotspots, syscall_window);
         hotspots << '}';
@@ -275,6 +280,8 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     } else {
         hotspots << "null";
     }
+    hotspots << ",\"memory\":";
+    write_memory_top(hotspots, memory, hotspot_limit);
     hotspots << '}';
 
     std::ostringstream reports;
@@ -296,7 +303,10 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
         reports << JsonReporter::report_locks(lock_analysis);
     else
         reports << "null";
-    reports << ",\"io\":" << (io_state.enabled ? io_snapshot_json(io_state) : "null") << '}';
+    reports << ",\"io\":" << (io_state.enabled ? io_snapshot_json(io_state) : "null");
+    reports << ",\"diagnoses\":";
+    write_memory_diagnoses(reports, memory);
+    reports << '}';
 
-    return {make_status_json(settings, progress), hotspots.str(), reports.str(), io_state};
+    return {make_status_json(settings, progress, memory), hotspots.str(), reports.str(), io_state};
 }

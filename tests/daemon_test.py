@@ -102,7 +102,8 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(status_response["data"]["processed_events"],
                          {"syscall": 14, "cpu": 0, "lock": 4, "io": 2})
         self.assertEqual(status_response["data"]["modules"],
-                         {"syscall": True, "cpu": True, "lock": True, "io": True})
+                         {"syscall": True, "cpu": True, "lock": True, "io": True, "memory": False})
+        self.assertEqual(status_response["data"]["memory"]["state"], "disabled")
 
         top_data = self.query("top")["data"]
         self.assertEqual(top_data["syscall"]["window_start_ns"], 2_000_000_000)
@@ -162,6 +163,47 @@ class DaemonQueryTest(unittest.TestCase):
                 self.assertEqual([item["lock_addr"] for item in top["lock"]["items"]],
                                  [hex(0xaaa + window)])
                 self.assertEqual([item["dev_minor"] for item in top["io"]["items"]], [window])
+
+    def test_memory_ticks_publish_diagnoses_with_independent_window(self):
+        """独立 Memory 样本更新快照，并保留上次公共窗的热点和窗口边界。"""
+        self.publish("memory_baseline")
+        status = self.query("status")["data"]
+        self.assertEqual(status["memory"]["state"], "waiting_for_sample")
+        self.assertEqual(status["memory"]["sample"]["direct_reclaim_scanned_pages_delta"],
+                         {"state": "no_baseline", "value": None})
+        self.assertEqual(self.query("report")["data"]["diagnoses"], [])
+
+        self.publish("memory_alert")
+        status = self.query("status")["data"]
+        self.assertTrue(status["modules"]["memory"])
+        self.assertEqual(status["memory"]["state"], "ok")
+        self.assertEqual(status["memory"]["sample"]["oom_kills_delta"], {"state": "valid", "value": 0})
+        self.assertEqual(status["updated_ns"], 3_500_000_000)
+        self.assertEqual(status["completed_windows"], 2)
+        result = run_client("--socket", self.socket_path, "report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["data"]["diagnoses"], [{
+            "type": "MEMORY_PRESSURE", "target": {"kind": "system"},
+            "window": {"start_ns": 3_250_000_000, "end_ns": 3_500_000_000},
+            "confidence": "high",
+            "evidence": {"mem_available_percent": 7.8, "direct_reclaim_scanned_pages_delta": 2400,
+                         "direct_reclaim_scanned_pages_per_sec": 9600, "oom_kills_delta": 0},
+        }])
+        top = self.query("top")["data"]
+        self.assertEqual(top["memory"]["items"], [
+            {"pid": 110, "rss_kib": 2048}, {"pid": 120, "rss_kib": 2048}, {"pid": 130, "rss_kib": 0},
+        ])
+        self.assertEqual(top["syscall"]["window_end_ns"], 3_000_000_000)
+        self.assertEqual(top["syscall"]["items"][0]["pid"], 112)
+        for module in ("cpu", "lock", "io"):
+            self.assertEqual(top[module]["window_end_ns"], 3_000_000_000)
+
+        self.publish("memory_unavailable")
+        self.assertEqual(self.query("report")["data"]["diagnoses"], [])
+        status = self.query("status")["data"]
+        self.assertEqual(status["memory"]["state"], "unavailable")
+        self.assertEqual(status["memory"]["sample"]["mem_available_kib"],
+                         {"state": "read_failed", "value": None})
 
     def test_io_top_limit_and_device_ties(self):
         self.publish("io_rank")
@@ -352,14 +394,14 @@ class DaemonPipelineTest(unittest.TestCase):
     def test_module_config_options(self):
         binary = DAEMON
         help_text = run_config_option(binary, ["--help"], True).stdout
-        for option in ("--config", "--cpu-config", "--lock-config", "--io-config"):
+        for option in ("--config", "--cpu-config", "--lock-config", "--io-config", "--memory-config"):
             if option not in help_text:
                 raise AssertionError("missing option in help: " + option)
         with tempfile.TemporaryDirectory(prefix="kylinrca-config-options-") as directory:
             root = Path(directory)
             empty = root / "empty.conf"
             empty.write_text("")
-            for option in ("--cpu-config", "--lock-config", "--io-config"):
+            for option in ("--cpu-config", "--lock-config", "--io-config", "--memory-config"):
                 run_config_option(binary, [option], False)
                 run_config_option(binary, [option, str(root / "missing.conf")], False)
                 run_config_option(binary, [option, str(empty), option, str(empty)], False)
@@ -372,7 +414,8 @@ class DaemonPipelineTest(unittest.TestCase):
             lock.write_text("recovery_windows=1\n")
             # 最后故意放入未知选项，确保前面全部合法配置被读取，再在挂载前退出。
             result = run_config_option(binary, ["--lock-config", str(lock), "--io-config", str(empty),
-                                  "--cpu-config", str(cpu), "--config", str(empty), "--unknown", "x"], False)
+                                  "--cpu-config", str(cpu), "--memory-config", str(empty),
+                                  "--config", str(empty), "--unknown", "x"], False)
             if "unknown or duplicate option: --unknown" not in result.stderr:
                 raise AssertionError(result.stderr)
             for field in ("high_usage_threshold_percent", "minimum_wait_us"):

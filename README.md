@@ -135,6 +135,10 @@ sudo ./build/kylinrca_client report
 设备主次编号标识。没有可用窗口的模块显示为 `null`。`report` 返回各模块的详细统计和诊断。
 成功结果为 JSON，可追加 `| python3 -m json.tool` 缩进查看。失败信息写到标准错误，命令以非零状态退出。
 
+公共配置设 `enable_memory=true` 可采集内存。Memory 在 `status` 显示采样状态，
+在 `top` 按进程 RSS 排名，在 `report` 的 `data.diagnoses` 返回当前系统告警。
+采样配置、规则和 Ubuntu 验证命令见 [Memory 查询与规则](docs/daemon_socket.md#memory-查询与规则)。
+
 客户端默认连接 `/run/kylinrca/kylinrca.sock`。如果 daemon 的配置将 `socket_path`
 设为 `/tmp/kylinrca-demo.sock`，终端 2 用相同路径查询。
 
