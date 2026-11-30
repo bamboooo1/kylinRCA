@@ -418,8 +418,9 @@ add_test(NAME config_manager COMMAND kylinrca_config_test)
 add_test(NAME config_example COMMAND kylinrca_config_demo
     ${CMAKE_CURRENT_SOURCE_DIR}/config/kylinrca.conf.example)
 
-# 模块规则与公共配置分别解析，四种分析器通过统一快照向 Socket 提供结果。
-add_library(kylinrca_module_config STATIC src/cpu_config.cpp src/lock_config.cpp src/io_config.cpp)
+# 模块规则与公共配置分别解析，分析器通过统一快照向 Socket 提供结果。
+add_library(kylinrca_module_config STATIC src/cpu_config.cpp src/lock_config.cpp src/io_config.cpp
+    src/memory_config.cpp)
 target_include_directories(kylinrca_module_config PUBLIC include)
 target_compile_options(kylinrca_module_config PRIVATE -Wall -Wextra -Werror)
 
@@ -427,7 +428,7 @@ target_compile_options(kylinrca_module_config PRIVATE -Wall -Wextra -Werror)
 add_library(kylinrca_daemon_analysis STATIC
     src/daemon_analysis.cpp src/daemon_snapshot.cpp src/event_queue.cpp
     src/syscall_analyzer.cpp src/cpu_analyzer.cpp src/json_reporter.cpp src/cpu_json_reporter.cpp
-    src/io_snapshot.cpp src/io_probe_reader.cpp)
+    src/io_snapshot.cpp src/io_probe_reader.cpp src/memory_analyzer.cpp src/memory_snapshot_json.cpp)
 target_include_directories(kylinrca_daemon_analysis PUBLIC include)
 target_link_libraries(kylinrca_daemon_analysis PUBLIC
     Threads::Threads PkgConfig::LIBBPF kylinrca_lock_analysis kylinrca_io_analysis)
@@ -438,7 +439,7 @@ target_link_libraries(kylinrca_socket PUBLIC kylinrca_daemon_analysis)
 target_compile_options(kylinrca_socket PRIVATE -Wall -Wextra -Werror)
 
 add_executable(kylinrcad src/kylinrcad.cpp src/ring_buffer_consumer.cpp
-    src/cpu_usage_sampler.cpp src/proc_cpu_sampler.cpp)
+    src/cpu_usage_sampler.cpp src/proc_cpu_sampler.cpp src/proc_memory_sampler.cpp)
 target_link_libraries(kylinrcad PRIVATE
     kylinrca_socket kylinrca_config kylinrca_logger kylinrca_module_config)
 target_compile_options(kylinrcad PRIVATE -Wall -Wextra -Werror)
@@ -472,6 +473,12 @@ target_link_libraries(kylinrca_cpu_lock_config_test PRIVATE kylinrca_module_conf
 target_compile_options(kylinrca_cpu_lock_config_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME cpu_lock_module_config COMMAND kylinrca_cpu_lock_config_test
     ${CMAKE_CURRENT_SOURCE_DIR}/config/cpu.conf.example ${CMAKE_CURRENT_SOURCE_DIR}/config/lock.conf.example)
+
+add_executable(kylinrca_memory_test tests/memory_test.cpp src/proc_memory_sampler.cpp)
+target_link_libraries(kylinrca_memory_test PRIVATE kylinrca_daemon_analysis kylinrca_module_config)
+target_compile_options(kylinrca_memory_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME memory_sampling_and_analysis COMMAND kylinrca_memory_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/config/memory.conf.example)
 
 # 一套 daemon 回归同时验证队列、四模块窗口、统一快照、配置选项和 Socket 协议。
 add_executable(kylinrca_daemon_fixture tests/daemon_fixture.cpp)

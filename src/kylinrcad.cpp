@@ -10,6 +10,8 @@
 #include "io_snapshot.h"
 #include "lock_analyzer.h"
 #include "lock_bpf_config.h"
+#include "memory_config.h"
+#include "proc_memory_sampler.h"
 #include "ring_buffer_consumer.h"
 #include "syscall_bpf_config.h"
 #include "tracer_bpf_config.h"
@@ -95,17 +97,18 @@ struct Probe {
     }
 };
 
-// daemon 的主线程入口：按配置启动探针、建立 CPU 基线和分析线程，再循环接收事件并发送定时消息。
-// 停止时先结束 Socket 接待、断开探针、消费尾部，发送四模块最终消息后关闭队列并等待分析结束。
+// daemon 主线程按配置启动采集和分析线程。公共窗口与 Memory 各有期限，到期后复用队列通知 worker。
+// 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
 int run(const AppConfig& config, const CpuConfig& cpu_config,
-        const LockConfig& lock_config, const IoConfig& io_config)
+        const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config)
 {
     //logger.h里的class Logger定义了类型，说明了每个Logger 对象有哪些成员和方法。
     //Logger::Logger(LogLevel minimum) : minimum_(minimum) {} 实现了构造函数。
     //创建 runtime_log 时会执行它，把传进来的 config.log_level 存到这个对象自己的 minimum_ 里。
     Logger runtime_log(config.log_level);
-    if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock && !config.enable_io) {
-        runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock or I/O");
+    if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
+        !config.enable_io && !config.enable_memory) {
+        runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock, I/O or Memory");
         return 1;
     }
 
@@ -165,8 +168,14 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     }
 
     const auto window = std::chrono::milliseconds(config.window_ms);
-    auto next_tick = std::chrono::steady_clock::now() + window;
-    DaemonAnalysisSettings analysis_settings{config, cpu_config.analyzer, lock_config.analyzer, io_config.analyzer};
+    const auto memory_interval = std::chrono::milliseconds(memory_config.sample_interval_ms);
+    const auto sampling_started = std::chrono::steady_clock::now();
+    auto next_tick = sampling_started + window;
+    auto next_memory_sample = config.enable_memory ? sampling_started + memory_interval
+                                                   : std::chrono::steady_clock::time_point::max();
+    ProcMemorySampler memory_sampler;
+    DaemonAnalysisSettings analysis_settings{config, cpu_config.analyzer, lock_config.analyzer,
+                                             io_config.analyzer, memory_config};
     SnapshotStore snapshots(initial_daemon_snapshot(analysis_settings, started_ns));
     UnixSocketServer query_server(config.socket_path, snapshots);
     try {
@@ -181,29 +190,37 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
 
     int result = 0;
 
-    // 线程调用 poll() 时，最多等多久才回去检查是否该采样或退出。
-    const int poll_timeout_ms = static_cast<int>(std::min(window, 100ms).count());
-
-
     for (;;) {
-        const int error = consumer.poll(poll_timeout_ms);
+        // 最多等待 100ms；两个期限取更早的一个，使 Memory 间隔可短于公共窗口。
+        const auto wait = std::min(next_tick, next_memory_sample) - std::chrono::steady_clock::now();
+        const auto poll_timeout = std::clamp(std::chrono::ceil<std::chrono::milliseconds>(wait), 0ms, 100ms);
+        const int error = consumer.poll(static_cast<int>(poll_timeout.count()));
         if (error < 0 && error != -EINTR) {
             runtime_log.log(LogLevel::Error, "daemon", "Ring buffer poll failed");
             result = 1;
             break;
         }
-        if (stop_requested.load(std::memory_order_relaxed)) //如果有人要求程序停止，就跳出当前循环。
+        if (stop_requested.load(std::memory_order_relaxed))
             break;
-        if (std::chrono::steady_clock::now() < next_tick) //现在到下一次采样的时间了吗？
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_tick && now < next_memory_sample)
             continue;
 
         AnalysisTick tick{};
-        if (config.enable_cpu && !sampler.sample(tick.cpu)) {
+        if (now >= next_memory_sample) {
+            tick.memory = memory_sampler.sample(cpu_monotonic_ns(), stop_requested);
+            // 延迟后只采一次真实读数；用实际时间做差，不补造已经错过的窗口。
+            next_memory_sample = now + memory_interval;
+        }
+        if (stop_requested.load(std::memory_order_relaxed))
+            break;
+        tick.advance_window = std::chrono::steady_clock::now() >= next_tick;
+        if (tick.advance_window && config.enable_cpu && !sampler.sample(tick.cpu)) {
             runtime_log.log(LogLevel::Error, "cpu", "Cannot read CPU snapshot");
             result = 1;
             break;
         }
-        if (config.enable_io) {
+        if (tick.advance_window && config.enable_io) {
             // 主线程读取内核累计健康计数，把结果随定时消息交给分析线程；读取失败停止运行。
             tick.io.emplace();
             if (!read_io_probe_health(io_probe.object.get(), *tick.io)) {
@@ -213,11 +230,12 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
             }
         }
         tick.timestamp_ns = cpu_monotonic_ns();
-        // 先把当前可读事件放入队列，再通知分析线程推进时间；各分析器仍依据事件时间判断归属。
-        // CPU 会保留属于后续窗口的事件，I/O 会拒收已经结算窗口的迟到记录。
-        consumer.drain();
+        if (tick.advance_window) {
+            // 推进公共窗口前先放入已可读的事件；仅采样 Memory 时直接发布，保留其他模块的窗口。
+            consumer.drain();
+            next_tick = std::chrono::steady_clock::now() + window;
+        }
         queue.push(std::move(tick));
-        next_tick = std::chrono::steady_clock::now() + window;
     }
 
     query_server.stop();
@@ -227,7 +245,7 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     lock_probe.detach();
     io_probe.detach();
     consumer.drain();
-    // 四模块共用一条最终消息：尾部事件处理后，结算不足整窗的数据并统一保存最终状态。
+    // 尾部事件处理后结算 Lock 和 I/O 尾窗。退出不补采 Memory，也不算作一次恢复样本。
     AnalysisTick final_tick{};
     final_tick.timestamp_ns = cpu_monotonic_ns();
     final_tick.final = true;
@@ -250,17 +268,19 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
 
 } // 本文件辅助对象和函数命名空间结束
 
-// 程序入口：分别加载公共与 CPU、Lock、I/O 模块配置，检查全部成功后才进入采集。
+// 程序入口：分别加载公共配置和模块规则，检查全部成功后才进入采集。
 // 模块文件可独立省略或任意顺序传入；重复选项、非法参数和错误文件均明确失败。
 int main(int argc, char** argv)
 {
     const std::string_view usage =
-        "Usage: kylinrcad [--config PATH] [--cpu-config PATH] [--lock-config PATH] [--io-config PATH]\n";
+        "Usage: kylinrcad [--config PATH] [--cpu-config PATH] [--lock-config PATH]"
+        " [--io-config PATH] [--memory-config PATH]\n";
     AppConfig config;
     CpuConfig cpu_config;
     LockConfig lock_config;
     IoConfig io_config;
-    bool app_seen = false, cpu_seen = false, lock_seen = false, io_seen = false;
+    MemoryConfig memory_config;
+    bool app_seen = false, cpu_seen = false, lock_seen = false, io_seen = false, memory_seen = false;
     try {
         for (int i = 1; i < argc; ++i) {
             const std::string_view option(argv[i]);
@@ -281,6 +301,9 @@ int main(int argc, char** argv)
             } else if (option == "--io-config" && !io_seen) {
                 io_config = IoConfig::load(argv[++i]);
                 io_seen = true;
+            } else if (option == "--memory-config" && !memory_seen) {
+                memory_config = MemoryConfig::load(argv[++i]);
+                memory_seen = true;
             } else {
                 throw std::runtime_error("unknown or duplicate option: " + std::string(option));
             }
@@ -292,5 +315,5 @@ int main(int argc, char** argv)
     }
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
-    return run(config, cpu_config, lock_config, io_config);
+    return run(config, cpu_config, lock_config, io_config, memory_config);
 }

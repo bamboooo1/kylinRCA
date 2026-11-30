@@ -1,0 +1,16 @@
+# 用 --memory-config 传入，公共配置需设置 enable_memory=true。
+# Memory 独立采样间隔，单位毫秒，范围 100..60000。
+sample_interval_ms=1000
+
+# 可用率低于或等于触发值告警，高于或等于恢复值开始确认恢复。
+available_trigger_percent=10
+available_recovery_percent=15
+oom_available_percent=3
+
+# 直接回收扫描速率，以实际采样间隔换算为页/秒。
+direct_reclaim_trigger_pages_per_sec=2048
+direct_reclaim_recovery_pages_per_sec=256
+
+# 触发和恢复需要连续满足的样本数。看见新增 OOM kill 时立即确认。
+trigger_samples=2
+recovery_samples=2

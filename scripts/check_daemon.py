@@ -258,7 +258,7 @@ def run_socket_case(build, run_directory):
         summary["baseline"] = baseline
         assert baseline["pid"] == daemon_process.pid
         assert baseline["state"] == "running"
-        assert baseline["modules"] == {"syscall": True, "cpu": True, "lock": True, "io": False}
+        assert baseline["modules"] == {"syscall": True, "cpu": True, "lock": True, "io": False, "memory": False}
         assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
         checks["status_and_permissions"] = True
 
@@ -395,7 +395,7 @@ def run_pi_core_case(build, directory):
         f"socket_path={socket_path}\nwindow_ms=500\n"
         "enable_syscall=true\nenable_cpu=true\nenable_lock=false\nenable_io=false\n"
     )
-    summary = {"passed": False, "modules": dict(syscall=True, cpu=True, lock=False, io=False)}
+    summary = {"passed": False, "modules": dict(syscall=True, cpu=True, lock=False, io=False, memory=False)}
     daemon = None
     workloads = []
     try:
@@ -688,7 +688,8 @@ def validate_modes(build, output):
                     time.sleep(2.2)
                     replies = {command: query(socket_path, command) for command in ("status", "top", "report")}
                     save(directory / "queries.json", replies)
-                    require(replies["status"]["data"]["modules"] == dict(zip(("syscall", "cpu", "lock", "io"), switches)),
+                    require(replies["status"]["data"]["modules"] ==
+                            dict(zip(("syscall", "cpu", "lock", "io", "memory"), (*switches, False))),
                             name + " wrong Socket module state")
                     require((replies["report"]["data"]["io"] is not None) == switches[3],
                             name + " wrong Socket I/O result")
