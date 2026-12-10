@@ -1,5 +1,7 @@
 # I/O requeue Review 修复
 
+本文为历史修复记录。现行复测使用 `check_daemon.py --suite io-probe` 和 `--suite io`。
+
 日期：2026-11-18（Asia/Shanghai），分支 feat/io-analyzer。  
 依据：https://github.com/bamboooo1/kylinRCA/pull/30#pullrequestreview-5958236586
 

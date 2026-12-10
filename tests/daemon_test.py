@@ -17,7 +17,7 @@ FIXTURE = sys.argv.pop(1)
 DAEMON = sys.argv.pop(1)
 CLIENT = sys.argv.pop(1)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_daemon import QueryRecorder, check_protocol
+from check_daemon import SYSCALL_FAILURE_WORKLOAD, QueryRecorder, check_protocol
 
 
 def run_client(*args):
@@ -488,6 +488,10 @@ def run_config_option(binary, args, success):
 
 
 class DaemonPipelineTest(unittest.TestCase):
+    def test_io_syscall_workload_compiles(self):
+        # 实采时交给另一个 Python 进程执行，单独编译才能在无特权回归中发现字符串内部的语法错误。
+        compile(SYSCALL_FAILURE_WORKLOAD, "I/O overlap Syscall workload", "exec")
+
     def test_queue_windows_final_flush_and_concurrent_snapshots(self):
         result = subprocess.run([FIXTURE, "--self-test"], text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)

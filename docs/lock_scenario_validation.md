@@ -1,5 +1,7 @@
 # Issue #23：真实锁竞争复现与自动验收
 
+现行统一入口为 `sudo python3 scripts/check_daemon.py --suite lock`。独立回放专项仍可通过本文的 `check_lock_rca.py` 命令复测。
+
 ## 本周工作与本次范围
 
 本次依据 `KylinRCA.pdf` 第 6 页 W3 计划和

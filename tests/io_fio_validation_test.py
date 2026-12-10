@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """用构造的数据验证验收规则，不需要 root、fio 或真实块设备。"""
 import copy
-import importlib.util
 from pathlib import Path
 import unittest
 import sys
@@ -9,10 +8,9 @@ import sys
 # 导入被测脚本时不生成 __pycache__，保持工作目录整洁。
 sys.dont_write_bytecode = True
 
-# 直接按路径导入验收脚本，调用其中的 validate 函数。
-spec = importlib.util.spec_from_file_location("io_check", Path(__file__).resolve().parents[1] / "scripts/check_io_analyzer.py")
-check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check)
+# 直接使用 daemon I/O 验收调用的核对逻辑。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import io_validation as check
 
 
 class ValidationTest(unittest.TestCase):
@@ -41,8 +39,9 @@ class ValidationTest(unittest.TestCase):
                              "invalid_events": 0, "late_events": 0, "capacity_drops": 0,
                              "abnormal_windows": 3 if index == 4 else 0, "recovery_windows": index - 4},
             }]
-        self.health = "".join(f"STAT {key}=0\n" for key in check.ZERO_STATS)
-        self.health += "STAT emitted=60\nSUMMARY received=60 invalid=0 reads=0 writes=60 bytes=122880 pending=0\n"
+        self.health = dict(received=60, invalid=0, reads=0, writes=60, bytes=122880,
+                           probe=dict.fromkeys(check.ZERO_STATS, 0))
+        self.health["probe"].update(emitted=60, pending=0)
         self.fio = {"jobs": [{"error": 0, "write": {"io_bytes": 122880}}]}
 
     def validate(self):
@@ -55,16 +54,19 @@ class ValidationTest(unittest.TestCase):
 
     def test_probe_failure_or_missing_counter(self):
         """探针出现丢失，或缺少必须的健康计数时，应拒绝通过。"""
-        for replacement in ("STAT ringbuf_drop=1", "omitted"):
+        for replacement in (1, None):
             with self.subTest(replacement=replacement):
-                self.health = self.health.replace("STAT ringbuf_drop=0", replacement)
+                if replacement is None:
+                    self.health["probe"].pop("ringbuf_drop")
+                else:
+                    self.health["probe"]["ringbuf_drop"] = replacement
                 with self.assertRaises(ValueError):
                     self.validate()
-                self.setUp()  # 恢复基准数据，避免影响下一个子场景。
+                self.setUp()
 
     def test_missing_summary(self):
         """缺少用户态接收汇总时，无法核对数据完整性。"""
-        self.health = self.health.split("SUMMARY")[0]
+        del self.health["received"]
         with self.assertRaises(ValueError):
             self.validate()
 
@@ -103,21 +105,19 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.validate()
         # 补齐第 61 条接收事件和对应 bytes 后，一条显式迟到才应被接受。
-        self.health = self.health.replace("emitted=60", "emitted=61").replace("received=60", "received=61")
-        self.health = self.health.replace("bytes=122880", "bytes=126976")
+        self.health["probe"]["emitted"] = 61
+        self.health.update(received=61, bytes=126976)
         self.assertEqual(self.validate()["late_events"], 1)
 
     def test_consumer_loss_or_pending(self):
         """两侧计数不符、仍有未完成请求或 bytes 不符时，应失败。"""
-        for original, replacement in (("emitted=60", "emitted=61"),
-                                       ("pending=0", "pending=1"),
-                                       ("invalid=0", "invalid=1"),
-                                       ("bytes=122880", "bytes=122881")):
-            with self.subTest(replacement=replacement):
-                self.health = self.health.replace(original, replacement)
+        for key, value in (("emitted", 61), ("pending", 1), ("invalid", 1), ("bytes", 122881)):
+            with self.subTest(key=key):
+                target = self.health["probe"] if key in ("emitted", "pending") else self.health
+                target[key] = value
                 with self.assertRaises(ValueError):
                     self.validate()
-                self.setUp()  # 恢复基准数据，避免影响下一个子场景。
+                self.setUp()
 
     def test_premature_alert_or_recovery(self):
         """第一、二次异常不能提前触发，恢复期也不能提前清空告警。"""

@@ -155,7 +155,7 @@ flowchart TD
 | 2. 归位 CPU 专用 ABI | 把两个 Map 共享头归入 `include/bpf_abi/cpu.h`，同步修改 BPF、用户态和测试的 `#include`，并更新 CMake 中 clang 自定义命令的 `DEPENDS`。核对结构体布局、字段宽度、计数器编号和 `cpu_event` 协议。 |
 | 3. 对齐四类接口边界 | `CpuUsageObservation` 等观测类型归采集接口，`CpuAnalyzerConfig` 归配置接口，CPU 热点格式归报告层。队列存放值副本，需要引用完整的观测类型。分析器公开接口可用前置声明接收观测，具体读取发生在实现文件。 |
 
-实际迁移时逐步验证，核对原有窗口、阈值、CLI 字段和两种报告格式。无特权回归覆盖 runtime 有效性、CPU 分析器、配置与 daemon 合成集成。已有 BPF 实采脚本使用 `build/kylinrca_cpu_rca_smoke`，应使用对应构建目录，并在支持探针的 Ubuntu 环境执行。
+实际迁移时逐步验证，核对原有窗口、阈值、CLI 字段和两种报告格式。无特权回归覆盖 runtime 有效性、CPU 分析器、配置与 daemon 合成集成。真实负载使用正式 daemon 的状态、热点和报告，原始事件及探针计数由专项工具检查。
 
 ```bash
 cmake -S . -B build
@@ -164,7 +164,7 @@ ctest --test-dir build --output-on-failure
 git diff --check
 
 # 在具备 BPF 加载权限的 Ubuntu 上执行实采
-sudo python3 scripts/check_cpu_pipeline.py --label full
+sudo python3 scripts/check_daemon.py --build build --suite cpu
 ```
 
 ## 6. 其它模块怎样照这个模板规划
@@ -255,10 +255,10 @@ flowchart LR
 | 顺序 | 实施范围 |
 | --- | --- |
 | 1. 归位配置和报告 | `IoAnalyzerConfig` 移至 `io/config.h`，保持当前默认值和三个配置键。将 `write_io_top()` 移至 I/O 报告层，由 daemon 保留窗口外层结构和公共热点上限。 |
-| 2. 归位共享 ABI | 新建 `include/bpf_abi/io.h`，替换旧 `include/io_probe_stats.h`。修改 `bpf/io.bpf.c`、`io/collector.h`、两个 I/O 实采工具的引用，并更新 CMake 中 `io_bpf` 的 clang `DEPENDS`。保留 `io_request_state.h` 和 `event.h` 的构建依赖。 |
-| 3. 对齐构建边界 | 将 `io/collector.cpp` 从 `kylinrca_daemon_analysis` 的源列表移到使用其采集入口的 `kylinrcad`。保留 `kylinrca_io_analysis` 编译分析与报告，`kylinrca_module_config` 编译配置。独立探针和 RCA 工具在这次迁移中更新 ABI 引用并维持原有参数、RingBuffer 入口、`STAT` 与 `SUMMARY` 输出，供实采脚本核对。 |
+| 2. 归位共享 ABI | 新建 `include/bpf_abi/io.h`，替换旧 `include/io_probe_stats.h`。修改 `bpf/io.bpf.c`、`io/collector.h`、I/O 原始采集专项的引用，并更新 CMake 中 `io_bpf` 的 clang `DEPENDS`。保留 `io_request_state.h` 和 `event.h` 的构建依赖。 |
+| 3. 对齐构建边界 | 将 `io/collector.cpp` 纳入 daemon 与原始专项共享的 `kylinrca_bpf_capture`。保留 `kylinrca_io_analysis` 编译分析与报告，`kylinrca_module_config` 编译配置。原始专项共用正式挂载、接收、设备过滤和统计读取；异常与恢复实采走 daemon。 |
 
-普通构建验证 `io_analyzer`、`io_module_config`、`io_request_lifecycle`、`io_fio_validation`、两个 I/O 工具的帮助入口和 `daemon_integration`。对照检查窗口边界、告警与恢复、设备过滤编号、退出尾窗以及现有 CLI 字段。`KYLINRCA_CORE_ONLY=ON` 构建需要继续运行用户态分析回归，启用 I/O 时仍明确报告当前构建缺少探针。
+普通构建验证 `io_analyzer`、`io_module_config`、`io_request_lifecycle`、`io_fio_validation`、共享原始采集工具的帮助入口和 `daemon_integration`。对照检查窗口边界、告警与恢复、设备过滤编号、退出尾窗以及现有 CLI 字段。`KYLINRCA_CORE_ONLY=ON` 构建需要继续运行用户态分析回归，启用 I/O 时仍明确报告当前构建缺少探针。
 
 ```bash
 cmake -S . -B build
@@ -267,8 +267,7 @@ ctest --test-dir build --output-on-failure
 git diff --check
 
 # 在具备 BTF、BPF 和 loop 设备权限且装有负载工具的 Ubuntu 上验证实采
-sudo python3 scripts/check_io_probe.py --probe build/kylinrca_io_probe_smoke
-sudo python3 scripts/check_io_analyzer.py --repeat 1
+sudo python3 scripts/check_daemon.py --build build --suite io-probe
 sudo python3 scripts/check_daemon.py --build build --suite io --repeat 1
 ```
 
@@ -350,7 +349,7 @@ flowchart LR
 | --- | --- |
 | 1. 归位配置和报告 | 将 `LockAnalyzerConfig` 移到 `lock/config.h`。将 `write_lock_top()` 移到 Lock 报告层，复用地址格式化逻辑，由 daemon 传入公共上限并保留窗口外层结构。 |
 | 2. 归位共享 ABI | 建立 `include/bpf_abi/lock.h` 并替换旧 `include/lock_probe.h`。更新 BPF、采集器、独立探针测试和 CMake 中 `lock_bpf` 的 `DEPENDS`，保留 `event.h` 的公共协议和构建依赖。 |
-| 3. 分离采集实现 | 将 `configure_lock_probe()` 的实现移到新 `src/lock/collector.cpp`。新增 `kylinrca_lock_collector` 供 `kylinrcad` 和 `kylinrca_lock_probe_smoke` 共用，采集器的 libbpf 依赖留在使用它的构建目标。`kylinrca_lock_analysis` 继续编译分析和报告，`kylinrca_module_config` 继续编译模块配置。独立工具保留 `--pid`、`--analyze`、直接 RingBuffer 接收及脚本读取的输出。 |
+| 3. 分离采集实现 | 将 `configure_lock_probe()` 的实现移到新 `src/lock/collector.cpp`。新增 `kylinrca_lock_collector` 供 `kylinrcad` 和 `kylinrca_probe_capture` 共用，采集器的 libbpf 依赖留在使用它的构建目标。`kylinrca_lock_analysis` 继续编译分析和报告，`kylinrca_module_config` 继续编译模块配置。专项保留目标 PID 过滤和原始输出，并可把同一次捕获交给正式 worker 结算。 |
 
 迁移后用 `lock_analyzer`、`cpu_lock_module_config`、`lock_json_reporter`、`lock_rca_validation` 和 `daemon_integration` 检查窗口、返回值分类、阈值、告警恢复、尾窗和 CLI 输出。`core-only` 构建下仍可运行纯用户态分析回归，启用 Lock 时应明确提示缺少探针。Ubuntu 实采用直接 futex 和 pthread mutex 竞争对照核对 PID、地址和耗时，再查看 daemon 的热点与退出清理。
 
@@ -364,8 +363,7 @@ ctest --test-dir build-core --output-on-failure
 git diff --check
 
 # 在具备 BTF 和 BPF 跟踪权限的 Ubuntu 上验证实采
-sudo python3 scripts/check_lock_probe.py
-sudo python3 scripts/check_lock_rca.py --build-dir build --rounds 1
+sudo python3 scripts/check_daemon.py --build build --suite lock
 sudo python3 scripts/check_daemon.py --build build --suite socket
 ```
 
@@ -462,7 +460,7 @@ python3 scripts/check_memory.py --build build-core --sigint
 
 ## 10. Syscall 模块整理方案
 
-Syscall 已有 `config`、`collector`、`analyzer`、`report` 四个用户态头文件，采集实现还内联在 `collector.h`。按 CPU 和 Lock 的分工补齐 `collector.cpp`，归位规则类型和热点输出，并让 daemon、独立 `bpf_loader` 及 PID 测试复用模块代码。Syscall 的性能样本来自内核发出的调用完成记录，按公共 tick 期间消费到的事件结算。
+Syscall 已有 `config`、`collector`、`analyzer`、`report` 四个用户态头文件，采集实现还内联在 `collector.h`。按 CPU 和 Lock 的分工补齐 `collector.cpp`，归位规则类型和热点输出，并让 daemon 与 PID 专项测试复用采集代码。Syscall 的性能样本来自内核发出的调用完成记录，按公共 tick 期间消费到的事件结算。
 
 ### 10.1 目标文件布局
 
@@ -487,16 +485,15 @@ config/
 | 文件 | 谁调用、处理什么、把结果交给谁 |
 | --- | --- |
 | `include/syscall/config.h`、`src/syscall/config.cpp` | 主线程调用 `SyscallConfig::load()` 解析 `--syscall-config`，校验正整数 `min_samples` 和 `(0, 100]` 的 `error_rate_threshold_percent`。将 `SyscallAnalyzerConfig` 从 `analyzer.h` 移到 `config.h`，`daemon_analysis.h` 直接引入配置头。分析器公开的 `error_burst()` 以引用接收规则，使用成员值的实现文件显式包含配置定义。 |
-| `include/syscall/collector.h`、`src/syscall/collector.cpp` | 将 `configure_syscall_namespace()` 移到实现文件。daemon、`src/bpf_loader.cpp` 和 `tests/syscall_pid_test.cpp` 都在加载后、挂载前调用。头文件只声明入口和 `bpf_object`，实现文件负责取得命名空间 inode、查找 Map 和写入配置。 |
-| `include/syscall/analyzer.h`、`src/syscall/analyzer.cpp` | worker 和独立 `bpf_loader` 调用 `process()`，按 `PID + syscall_id` 累加调用数、负返回值数、总耗时和最大耗时。worker 对结算窗口调用 `error_burst()`，对累计表调用 `cleanup_exited_processes()`。 |
+| `include/syscall/collector.h`、`src/syscall/collector.cpp` | 将 `configure_syscall_namespace()` 移到实现文件。daemon 和 `tests/syscall_pid_test.cpp` 都在加载后、挂载前调用。头文件只声明入口和 `bpf_object`，实现文件负责取得命名空间 inode、查找 Map 和写入配置。 |
+| `include/syscall/analyzer.h`、`src/syscall/analyzer.cpp` | worker 调用 `process()`，按 `PID + syscall_id` 累加调用数、负返回值数、总耗时和最大耗时。worker 对结算窗口调用 `error_burst()`，对累计表调用 `cleanup_exited_processes()`。 |
 | `include/syscall/report.h`、`src/syscall/report.cpp` | `write_syscall_stats()` 输出累计明细，`make_syscall_diagnosis()` 把窗口判断转换为统一诊断。将 `daemon_snapshot.cpp` 中的 `write_syscall_top()` 移到报告层，daemon 传入窗口分析器和公共热点上限。调用名称继续使用现有的 `syscall_name()` 映射。 |
 | `bpf/syscall.bpf.c`、`include/event.h` | BPF 源文件维护内部起点 `syscall_start` 和两处跟踪入口，`event.h` 提供通用事件头及 `syscall_event`。Syscall 的内核与用户态共享边界由这份事件协议和两个标量配置 Map 组成。 |
-| `src/bpf_loader.cpp` | 保留独立可执行入口及其原有加载、轮询和 SIGINT 退出流程。它使用公共 `RingBufferConsumer` 和 `EventQueue` 接收事件，通过模块接口输出 `{"processes":[…]}`。 |
 
 ### 10.2 从用户态配置到内核事件
 
 1. daemon 读取公共 `enable_syscall`、`window_ms` 及专用规则文件。启用后，`Probe::start()` 加载 `syscall.bpf.o`。公共 `configure_tracer_pid()` 将采集进程的 `getpid()` 写入 `config_map[0]`，`configure_syscall_namespace()` 用 `stat()` 取得 `/proc/self/ns/pid` 的 inode 并写入 `namespace_config[0]`。两个 Map 的键均为 `__u32`，值分别为 `__u32` PID 和 `__u64` inode。读取命名空间或写表失败时，启动入口报错并清理对象。
-2. daemon 登记 `events` 消费者，然后先挂载 `handle_sys_exit()` 再挂载 `handle_sys_enter()`。独立 `bpf_loader` 和 PID 实采测试各自管理挂载及消费流程。PID 测试会先临时允许采集自身再设置自过滤，以检查同进程各线程和子进程的身份。
+2. daemon 登记 `events` 消费者，然后先挂载 `handle_sys_exit()` 再挂载 `handle_sys_enter()`。PID 实采测试沿用同一挂载及消费流程，并先临时允许采集自身再设置自过滤，以检查同进程各线程和子进程的身份。
 3. `handle_sys_enter()` 将任务的 PID、TID 转换到观察者可见的命名空间，过滤不可见任务和采集进程。然后用内核的 `bpf_get_current_pid_tgid()` 作为 `start_map` 的键，保存进入时间、调用编号及可见 PID/TID。内部配对使用内核编号，输出使用观察者可见编号。
 4. `handle_sys_exit()` 查找同一线程的起点，计算结束时间减进入时间，向 `events` RingBuffer 写入 `syscall_event` 并清除起点。缓冲区无法分配时仍清理已有起点。事件在完成时发出，其中 `header.timestamp_ns` 保存**调用进入时间**，`duration_ns` 是完整调用耗时，两者均为单调时钟纳秒。分析器用原始 `ret < 0` 统计失败次数。
 
@@ -518,19 +515,19 @@ flowchart LR
 - **累计和窗口。** `EventQueue::push_record()` 按版本、类型和长度校验后复制记录。worker 每收到一条 `syscall_event`，同时更新 `syscall_totals` 和 `syscall_window`。前者提供运行期累计明细，并定期清理已退出且超过 60 秒无事件的 PID。后者在公共 tick 结算，按 worker 在两个 tick 之间消费到的完成事件归窗。独立 Memory tick 发布快照时沿用最近结算的 Syscall 窗口。
 - **告警和恢复。** 每个 `PID + syscall_id` 在一个完整公共窗口内同时达到样本数和失败率阈值时参与候选，默认是 20 次和 80%。多个候选优先选失败次数最多的对象，同值依次比较 PID 和调用编号。`SYSCALL_ERROR_BURST` 使用本公共窗口的边界，有 PID 时目标为 `process`，置信度为 `medium`。下一完整窗口未达门槛或为空时撤下告警。
 - **查询。** `status` 用 `sampling.syscall` 显示 `disabled`、`waiting_for_sample` 或 `ok`，启用后的首个完整空窗也可查询。`top` 读取最近结算的热点，按累计耗时降序，同值按 PID、调用编号升序，最多由公共上限保留 10 项。`report.data.syscall.processes` 提供累计统计，当前告警写进 `data.diagnoses`，Markdown 读取同一批诊断。
-- **退出。** daemon 停止 Socket 服务、解除探针挂载、排空 RingBuffer，再投递 final tick、关闭队列并等待 worker。退出前读到的事件进入累计统计，final tick 结算待处理窗口并沿用最近一次完整窗口的告警与公共窗口计数。报告命名、字段和独立 `bpf_loader` 的累计 JSON 都遵循现有契约。
+- **退出。** daemon 停止 Socket 服务、解除探针挂载、排空 RingBuffer，再投递 final tick、关闭队列并等待 worker。退出前读到的事件进入累计统计，final tick 结算待处理窗口并沿用最近一次完整窗口的告警与公共窗口计数。累计统计由 daemon 和 CLI 提供。
 
 ### 10.4 迁移顺序和验收
 
 | 顺序 | 实施范围 |
 | --- | --- |
 | 1. 归位配置和报告 | 将 `SyscallAnalyzerConfig` 移到 `syscall/config.h`，更新 `daemon_analysis.h` 和实际读取配置字段的实现文件。将 `write_syscall_top()` 移到 `syscall/report.h/.cpp`，由 daemon 继续组装窗口和传入热点上限。 |
-| 2. 归位采集实现 | 将 `configure_syscall_namespace()` 移到 `src/syscall/collector.cpp`。CMake 增加 `kylinrca_syscall_collector` 供 daemon、`bpf_loader` 和 `kylinrca_syscall_pid_test` 共用，libbpf 由采集目标使用。BPF 目标沿用 `syscall_bpf` 及公共事件头的构建依赖。 |
-| 3. 复用分析和报告目标 | 建立 `kylinrca_syscall_analysis` 编译 `analyzer.cpp` 和 `report.cpp`，供 `kylinrca_daemon_analysis`、`bpf_loader`、`kylinrca_syscall_analyzer_smoke` 和 `kylinrca_json_reporter_smoke` 链接。配置继续由 `kylinrca_module_config` 提供。 |
+| 2. 归位采集实现 | 将 `configure_syscall_namespace()` 移到 `src/syscall/collector.cpp`。CMake 增加 `kylinrca_syscall_collector` 供 daemon 和 `kylinrca_syscall_pid_test` 共用，libbpf 由采集目标使用。BPF 目标沿用 `syscall_bpf` 及公共事件头的构建依赖。 |
+| 3. 复用分析和报告目标 | 建立 `kylinrca_syscall_analysis` 编译 `analyzer.cpp` 和 `report.cpp`，供 `kylinrca_daemon_analysis`、`kylinrca_syscall_analyzer_smoke` 和 `kylinrca_json_reporter_smoke` 链接。配置继续由 `kylinrca_module_config` 提供。 |
 
 普通构建和 `core-only` 构建均验证 `syscall_analyzer`、`json_reporter` 和 `daemon_integration`。用合成场景对比窗口热点、累计明细、失败率告警和恢复以及 JSON/Markdown。具备 BPF 和跟踪权限的 Ubuntu 环境运行 PID 自过滤测试及核心 daemon 的 Socket 实采。真实失败率告警和恢复可通过现有的五模块 I/O 联合验收复核，该场景使用临时 loop 设备、`fio` 和 `stress-ng`。
 
-独立 `bpf_loader` 用真实读写负载和 Ctrl+C 核对累计 JSON。[独立 loader 的实采步骤](docs/syscall_pid_validation.md)
+用 daemon 和 CLI 核对真实读写累计统计。[实采步骤](docs/syscall_pid_validation.md)
 
 ```bash
 cmake -S . -B build
@@ -567,3 +564,17 @@ Lock 和 I/O 活动条目的 `evidence.recovery_windows` 表示本次快照观�
 从同一个 `DiagnosisReport` 读取对象、窗口、置信度和证据。退出时 Socket 已停止接待，最后一条
 NDJSON 的 `data.io_health` 保存与该批 status 同口径的 I/O 累计计数，便于验收核对。
 独立 CPU、Lock 和 I/O 工具沿用各自采集流程，共用模块的诊断转换和 JSON 渲染。
+
+## W5 独立采集与实采归属
+
+生产入口是 `kylinrcad`，用户查询入口是 `kylinrca_client`。
+`BpfProbe::start()` 负责打开对象、加载、调用模块配置、登记接收和挂载。
+`RingBufferConsumer` 把合法内核事件复制到 `EventQueue`。daemon 的 worker 结算窗口，发布只读快照供 CLI 查询。
+
+原始事件专项由 `tests/probe_capture.cpp` 承担，启动及接收复用生产实现。
+I/O 核对设备过滤、内核生命周期计数、传输溢出和资源清理，延迟告警与恢复走正式 daemon。
+CPU 用正式 daemon 的同批快照核对使用率、runtime、诊断和恢复，原始事件专项保留两类调度事件与错误计数。
+Lock 的同一次原始捕获既用于核对 PID/TID、等待地址和区间，也可连同 tick 传给正式 `analyze_events()` 回放，
+使脚本能够逐窗复算统计、竞争对象和恢复。精确 futex 与 pthread 场景使用各自的负载程序。
+Syscall 专项通过同一采集入口临时关闭自过滤，以验证本进程线程，再开启自过滤验证子进程。
+统一验收入口见 [Socket 验收说明](docs/daemon_socket.md#提交前完整验证)。

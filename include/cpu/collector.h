@@ -1,6 +1,9 @@
 #ifndef KYLINRCA_CPU_COLLECTOR_H
 #define KYLINRCA_CPU_COLLECTOR_H
 
+#include "bpf_abi/cpu.h"
+
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -143,6 +146,9 @@ private:
 
 /* daemon 加载 BPF 对象后、挂载前调用。读取或写入失败时返回 false，调用方据此停止启动。 */
 bool configure_cpu_namespace(bpf_object* object);
+
+// 供原始事件专项在解除挂载后检查各项累计计数，读取或 Map 规格不符时返回 false。
+bool read_cpu_probe_stats(bpf_object* object, std::array<uint64_t, CPU_STAT_MAX>& stats);
 
 /* 采集器和主线程共享单调时钟口径，返回纳秒；取时失败返回 0。 */
 std::uint64_t cpu_monotonic_ns();

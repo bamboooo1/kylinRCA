@@ -1,5 +1,7 @@
 # W3 B 第三个任务：fio 场景与 I/O 测试
 
+下文命令为历史记录。现行三轮 fio 验收使用 `sudo python3 scripts/check_daemon.py --suite io`。
+
 本文保留当时的报告格式和实测结果。现行字段见 [daemon 查询协议](daemon_socket.md#report)。
 
 任务：[#26](https://github.com/bamboooo1/kylinRCA/issues/26)  

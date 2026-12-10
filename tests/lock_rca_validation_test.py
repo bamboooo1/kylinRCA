@@ -93,7 +93,8 @@ def processes(case, target_pid="100"):
     probe.lines += [line("[LOCK]", row) for row in case[4]]
     for report in case[6]:
         window = {key: value for key, value in report.items() if key != "diagnoses"}
-        probe.lines.append(json.dumps({"lock": window, "diagnoses": report["diagnoses"]}) + "\n")
+        probe.lines.append(json.dumps({"type": "daemon_report",
+                                      "data": {"lock": window, "diagnoses": report["diagnoses"]}}) + "\n")
     probe.lines.append(line("[LOCK PROBE]", case[5]))
     return workload, probe
 
@@ -223,7 +224,7 @@ class LockRcaValidationTest(unittest.TestCase):
             self.assertEqual(order, ["probe_ready", "release"])
             command = factory.call_args_list[1].args[0]
             self.assertEqual(command[command.index("--pid") + 1], "100")
-            self.assertIn("--analyze", command)
+            self.assertIn("--replay-lock", command)
             probe.finished.wait.assert_called_once_with(4)
             probe.process.send_signal.assert_called_once_with(signal.SIGINT)
             self.assertTrue(json.loads((output / "result.json").read_text())["passed"])
@@ -281,7 +282,7 @@ class LockRcaValidationTest(unittest.TestCase):
     def test_main_preserves_previous_runs_and_returns_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("kylinrca_lock_test", "kylinrca_lock_probe_smoke", "lock.bpf.o"):
+            for name in ("kylinrca_lock_test", "kylinrca_probe_capture", "lock.bpf.o"):
                 (root / name).touch()
             argv = ["check_lock_rca.py", "--rounds", "1", "--build-dir", directory,
                     "--output-dir", str(root / "results")]

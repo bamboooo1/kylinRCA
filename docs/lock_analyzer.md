@@ -164,25 +164,13 @@ JSON 测试实际调用 C++ Reporter，再用 Python 标准解析器检查字段
 终端二将 `12345` 替换为实际 PID：
 
 ```bash
-sudo ./build/kylinrca_lock_probe_smoke --pid 12345 --duration 10 --analyze \
+sudo ./build/kylinrca_probe_capture lock --pid 12345 --seconds 10 --replay-lock \
   | tee /tmp/kylinrca-lock-rca.log
 ```
 
 看到 `[LOCK PROBE] ready` 后，在终端一按回车。程序保留原始 `[LOCK]` 记录，
-同时每个结算窗口输出一行 JSON，`lock` 提供当窗统计，`diagnoses` 使用统一格式。示例摘录如下。
-
-```json
-{
-  "lock": {"window_end_ns": 2000000000},
-  "diagnoses": [{
-    "type": "LOCK_CONTENTION",
-    "target": {"kind": "lock", "pid": 12345, "lock_addr": "0x7f1234567000"},
-    "window": {"start_ns": 1000000000, "end_ns": 2000000000},
-    "confidence": "high",
-    "evidence": {"waiting_threads": 8, "avg_wait_ns": 103000000}
-  }]
-}
-```
+停采后复用正式 worker 回放本轮原始事件和 tick，每个结算窗口输出一行 `daemon_report`，
+其中 `data.lock` 提供当窗统计，`data.diagnoses` 使用统一格式。
 
 负载结束后保持采集约 3 秒，观察对应条目撤下。以下命令逐窗查看告警与空窗。
 
@@ -192,15 +180,14 @@ import json
 from pathlib import Path
 for line in Path('/tmp/kylinrca-lock-rca.log').read_text().splitlines():
     if line.startswith('{'):
-        frame = json.loads(line)
+        frame = json.loads(line)["data"]
         print(frame['lock']['window_end_ns'], frame['diagnoses'])
 PY
 ```
 
 重新启动 `--scenario uncontended`，对新 PID 重复采集，检查没有持续竞争诊断。
 同时核对原始事件、工作线程 TID、锁对象范围及 probe 丢失/错误计数。
-保留 #21 的 `scripts/check_mutex_probe.py` 采集验收；其默认运行方式不启用分析，
-不能替代 #22 的诊断验收。
+统一 `--suite lock` 同时核对精确 futex、pthread 原始事件及诊断恢复。
 
 #23 的 `scripts/check_lock_rca.py` 已提供多轮自动复现，核对目标竞争地址、JSON 指标、
 正常对照和停止负载后的恢复。运行步骤与结果位置见

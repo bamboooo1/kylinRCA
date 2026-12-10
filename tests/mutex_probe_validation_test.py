@@ -5,7 +5,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_mutex_probe import evaluate
+from mutex_validation import evaluate
 
 
 def fixture(scenario="contention"):

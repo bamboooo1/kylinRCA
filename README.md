@@ -152,7 +152,7 @@ sudo ./build/kylinrca_client --socket /tmp/kylinrca-demo.sock status
 
 ## W3 四模块整合验收
 
-Syscall、CPU、Lock、I/O 的构建、运行顺序、通过标准和数据流见
+Syscall、CPU、Lock、I/O 的早期运行步骤及实测证据见
 [W3 四模块整合验收](docs/w3_integration_validation.md)。
 
 2026-11-21 在最新 `main` 基线 `e694090` 完成 Debug 构建、CTest 18/18，
@@ -160,67 +160,21 @@ Syscall、CPU、Lock、I/O 的构建、运行顺序、通过标准和数据流�
 [本轮结果](docs/w3-integration/records/2026-11-21/summary.json)和原始记录已归档。
 这轮按模块依次运行；双方已有互审记录，数据流讲解仍需双方确认。
 
-## CPU 链路修复与验证
+## CPU、I/O 和 Lock 专项实采
 
-中文排查过程、原理、逐轮日志和学习日志模板见
-[CPU 调试学习记录](docs/cpu-debug/README.md) 与
-[实测结果](docs/cpu-debug/validation-results.md)。
+统一验收入口启动正式 daemon 检查诊断与热点，并用同一套采集实现检查原始事件。
 
 ```bash
-ctest --test-dir build --output-on-failure
-sudo python3 scripts/check_cpu_pipeline.py --label full
-sudo python3 scripts/check_cpu_pipeline.py --label contention --oversubscribe
+sudo python3 scripts/check_daemon.py --build build --suite cpu
+sudo python3 scripts/check_daemon.py --build build --suite io --repeat 1
+sudo python3 scripts/check_daemon.py --build build --suite io-probe
+sudo python3 scripts/check_daemon.py --build build --suite lock
+sudo python3 scripts/check_daemon.py --build build --suite memory
 ```
 
-CPU 诊断新增 `runtime_valid`、`runtime_window_ns`、`runtime_uncertainty_ns`。
-运行时间来自独立 BPF 累计快照差分；缺失快照不等于线程没有运行。
+- `cpu` 核对两类调度事件、真实负载 PID/TID、BPF runtime 与 procfs 使用率误差，以及高占用、排队压力和恢复。
+- `io` 用临时设备运行 fio，核对告警、恢复和真实多模块重叠。`io-probe` 单独核对设备过滤、原始身份、传输溢出与资源释放，需要 `bpftool`。
+- `lock` 保留精确 futex 用例及 pthread 竞争和无竞争对照，逐条核对等待计时、地址和探针计数，再用正式分析路径核对窗口。
+- `memory` 依次运行独立和五模块共存验证。
 
-## W3 I/O Analyzer
-
-I/O 默认按设备连续三个异常窗口触发 IO_LATENCY，连续三个正常或空窗口恢复。设备窗口聚合、JSON 输出的运行与验收见 [IoAnalyzer 报告](docs/io_analyzer_w3_report.md)。
-
-## W3 fio 场景与重复验收
-
-```bash
-sudo python3 scripts/check_io_analyzer.py
-```
-
-默认在三轮独立临时 loop 设备上验证真实 I/O、IO_LATENCY 和空闲恢复；负载参数、环境与命令记录、结果位置及清理方式见 [fio 验收报告](docs/io_fio_w3_report.md)。
-
-## Lock 探针与真实互斥锁验证
-
-基础 futex 用例与真实 `pthread_mutex` 竞争、无竞争对照可分别运行：
-
-```bash
-sudo python3 scripts/check_lock_probe.py
-sudo python3 scripts/check_mutex_probe.py
-```
-
-真实互斥锁场景默认使用 8 个工作线程。完整运行步骤、采集口径和 JSON 日志位置见
-[Lock 采集验证说明](docs/lock_probe_validation.md)。当前验证采集链路，不包含锁竞争诊断规则。
-
-## LockAnalyzer 与竞争诊断
-
-Issue #22 的窗口聚合、`LOCK_CONTENTION` 规则和 JSON 报告已接入现有 Lock 采集入口：
-
-```bash
-sudo ./build/kylinrca_lock_probe_smoke --pid 12345 --duration 10 --analyze
-```
-
-将 `12345` 替换为真实目标 PID。默认按 1 秒窗口统计同一进程、同一 futex 地址上的
-成功明显等待，输出不同等待线程数、平均/最大耗时和主要竞争对象；连续正常窗口后恢复。
-实现规划、阈值、统计口径、测试和双终端验证步骤见
-[LockAnalyzer 与 Lock RCA](docs/lock_analyzer.md)。
-
-## Lock 场景与诊断自动验收
-
-Issue #23 的自动复现会取得负载 PID，挂好探针后放行线程，默认重复运行 3 轮
-8 线程竞争和无竞争对照，并检查 JSON 指标、主要竞争对象及告警恢复：
-
-```bash
-sudo python3 scripts/check_lock_rca.py
-```
-
-每次执行会在 `/tmp/kylinrca-lock-rca-validation/run-*` 中保存独立的日志和结果。
-实现规划、通过标准、历史结果回放与新一轮实采的区别见
-[锁竞争场景自动验收](docs/lock_scenario_validation.md)。
+模块口径、字段及日志保存位置见 [daemon 验收说明](docs/daemon_socket.md#提交前完整验证)。

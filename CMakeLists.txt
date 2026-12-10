@@ -34,9 +34,7 @@ endif()
 
 # 核心构建保留用户态分析器，跳过 Lock 和 I/O 内核探针。
 option(KYLINRCA_CORE_ONLY "仅构建 Syscall 和 CPU 采集探针" OFF)
-if(KYLINRCA_CORE_ONLY)
-    set(OPTIONAL_PROBE_EXCLUDE EXCLUDE_FROM_ALL)
-else()
+if(NOT KYLINRCA_CORE_ONLY)
     set(OPTIONAL_PROBE_ALL ALL)
 endif()
 
@@ -140,24 +138,6 @@ target_link_libraries(kylinrca_cpu_collector PRIVATE PkgConfig::LIBBPF)
 target_compile_options(kylinrca_cpu_collector PRIVATE -Wall -Wextra -Werror)
 
 add_executable(
-    bpf_loader
-    src/bpf_loader.cpp
-    src/event_queue.cpp
-    src/ring_buffer_consumer.cpp
-) # 构建以 src/bpf_loader.cpp 为入口的独立 Syscall 采集程序。
-
-target_compile_definitions(bpf_loader PRIVATE
-    KYLINRCA_SYSCALL_BPF_OBJECT="${SYSCALL_BPF_OBJECT}")
-
-add_dependencies(
-    bpf_loader
-    syscall_bpf
-) # 构建 bpf_loader 前先生成 syscall.bpf.o。
-
-target_link_libraries(bpf_loader PRIVATE
-    PkgConfig::LIBBPF kylinrca_syscall_collector kylinrca_syscall_analysis)
-
-add_executable(
     kylinrca_syscall_analyzer_smoke
     tests/syscall_analyzer_smoke.cpp
 )
@@ -182,55 +162,6 @@ add_executable(
 target_link_libraries(kylinrca_json_reporter_smoke PRIVATE kylinrca_syscall_analysis)
 
 add_executable(
-    kylinrca_cpu_probe_smoke
-    tests/cpu_probe_test.cpp
-    src/cpu/analyzer.cpp
-)
-
-target_include_directories(
-    kylinrca_cpu_probe_smoke
-    PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-
-target_link_libraries(
-    kylinrca_cpu_probe_smoke
-    PRIVATE
-    kylinrca_cpu_collector
-    PkgConfig::LIBBPF
-)
-
-add_dependencies(
-    kylinrca_cpu_probe_smoke
-
-    cpu_bpf
-)
-add_executable(
-    kylinrca_cpu_rca_smoke
-    tests/cpu_rca_smoke.cpp
-    src/cpu/analyzer.cpp
-    src/cpu/report.cpp
-)
-
-target_include_directories(
-    kylinrca_cpu_rca_smoke
-    PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-
-target_link_libraries(
-    kylinrca_cpu_rca_smoke
-    PRIVATE
-    kylinrca_cpu_collector kylinrca_diagnosis_reporter
-    PkgConfig::LIBBPF
-)
-
-add_dependencies(
-    kylinrca_cpu_rca_smoke
-    cpu_bpf
-)
-
-add_executable(
     kylinrca_proc_cpu_sampler_smoke
     tests/proc_cpu_sampler_smoke.cpp
 )
@@ -252,7 +183,7 @@ target_link_libraries(
     kylinrca_cpu_collector
 )
 
-# 非特权回归纳入 CTest；真实 BPF/压力测试通过 scripts/check_cpu_pipeline.py 执行。
+# 非特权回归纳入 CTest；真实 BPF 压力测试由统一验收脚本执行。
 add_executable(kylinrca_cpu_runtime_smoke
     tests/cpu_runtime_smoke.cpp src/cpu/analyzer.cpp)
 target_link_libraries(kylinrca_cpu_runtime_smoke PRIVATE kylinrca_cpu_collector)
@@ -299,26 +230,15 @@ target_include_directories(kylinrca_lock_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_
 target_link_libraries(kylinrca_lock_analysis PUBLIC kylinrca_diagnosis_reporter)
 target_compile_options(kylinrca_lock_analysis PRIVATE -Wall -Wextra -Werror)
 
-add_executable(kylinrca_lock_probe_smoke ${OPTIONAL_PROBE_EXCLUDE} tests/lock_probe_test.cpp)
-target_include_directories(kylinrca_lock_probe_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(kylinrca_lock_probe_smoke PRIVATE
-    PkgConfig::LIBBPF kylinrca_lock_analysis kylinrca_lock_collector)
-target_compile_definitions(kylinrca_lock_probe_smoke PRIVATE
-    KYLINRCA_LOCK_BPF_OBJECT="${LOCK_BPF_OBJECT}")
-add_dependencies(kylinrca_lock_probe_smoke lock_bpf)
-
 add_executable(kylinrca_lock_analyzer_smoke tests/lock_analyzer_smoke.cpp)
 target_link_libraries(kylinrca_lock_analyzer_smoke PRIVATE kylinrca_lock_analysis)
 target_compile_options(kylinrca_lock_analyzer_smoke PRIVATE -Wall -Wextra -Werror)
 add_test(NAME lock_analyzer COMMAND kylinrca_lock_analyzer_smoke)
-if(NOT KYLINRCA_CORE_ONLY)
-    add_test(NAME lock_probe_help COMMAND kylinrca_lock_probe_smoke --help)
-endif()
 
 find_package(Threads REQUIRED)
 add_executable(kylinrca_syscall_pid_test tests/syscall_pid_test.cpp)
 target_link_libraries(kylinrca_syscall_pid_test PRIVATE
-    PkgConfig::LIBBPF Threads::Threads kylinrca_syscall_collector)
+    kylinrca_bpf_capture kylinrca_daemon_analysis kylinrca_syscall_collector)
 target_compile_definitions(kylinrca_syscall_pid_test PRIVATE
     KYLINRCA_SYSCALL_BPF_OBJECT="${SYSCALL_BPF_OBJECT}")
 add_dependencies(kylinrca_syscall_pid_test syscall_bpf)
@@ -362,32 +282,13 @@ add_custom_command(
         bpf/include/bpf_common.h ${CMAKE_CURRENT_SOURCE_DIR}/bpf/include/vmlinux.h
     VERBATIM)
 add_custom_target(io_bpf ${OPTIONAL_PROBE_ALL} DEPENDS ${IO_BPF_OBJECT})
-add_executable(kylinrca_io_probe_smoke ${OPTIONAL_PROBE_EXCLUDE} tests/io_probe_smoke.cpp)
-target_include_directories(kylinrca_io_probe_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(kylinrca_io_probe_smoke PRIVATE PkgConfig::LIBBPF)
-target_compile_options(kylinrca_io_probe_smoke PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(kylinrca_io_probe_smoke PRIVATE
-    KYLINRCA_IO_BPF_OBJECT="${IO_BPF_OBJECT}")
-add_dependencies(kylinrca_io_probe_smoke io_bpf)
-if(NOT KYLINRCA_CORE_ONLY)
-    add_test(NAME io_probe_help COMMAND kylinrca_io_probe_smoke --help)
-endif()
-
 # W3 I/O 按设备和时间窗口聚合事件并生成根因报告。
 add_library(kylinrca_io_analysis src/io/analyzer.cpp src/io/report.cpp)
 target_include_directories(kylinrca_io_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(kylinrca_io_analysis PRIVATE -Wall -Wextra -Werror)
-add_executable(kylinrca_io_rca_smoke ${OPTIONAL_PROBE_EXCLUDE} tests/io_rca_smoke.cpp)
-target_link_libraries(kylinrca_io_rca_smoke PRIVATE kylinrca_io_analysis kylinrca_diagnosis_reporter PkgConfig::LIBBPF)
-target_compile_options(kylinrca_io_rca_smoke PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(kylinrca_io_rca_smoke PRIVATE KYLINRCA_IO_BPF_OBJECT="${IO_BPF_OBJECT}")
-add_dependencies(kylinrca_io_rca_smoke io_bpf)
 add_executable(kylinrca_io_analyzer_smoke tests/io_analyzer_smoke.cpp)
 target_link_libraries(kylinrca_io_analyzer_smoke PRIVATE kylinrca_io_analysis)
 add_test(NAME io_analyzer COMMAND kylinrca_io_analyzer_smoke)
-if(NOT KYLINRCA_CORE_ONLY)
-    add_test(NAME io_rca_help COMMAND kylinrca_io_rca_smoke --help)
-endif()
 
 add_executable(kylinrca_io_lifecycle_smoke tests/io_lifecycle_smoke.cpp)
 target_compile_options(kylinrca_io_lifecycle_smoke PRIVATE -Wall -Wextra -Werror)
@@ -395,6 +296,8 @@ add_test(NAME io_request_lifecycle COMMAND kylinrca_io_lifecycle_smoke)
 
 # 仅核对验收规则的非特权测试；真实 fio/BPF 验收需单独运行脚本。
 if(Python3_Interpreter_FOUND)
+    add_test(NAME cpu_pipeline_validation
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cpu_pipeline_validation_test.py)
     add_test(NAME io_fio_validation
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/io_fio_validation_test.py)
 endif()
@@ -449,12 +352,16 @@ add_library(kylinrca_socket STATIC src/unix_socket_server.cpp)
 target_link_libraries(kylinrca_socket PUBLIC kylinrca_daemon_analysis)
 target_compile_options(kylinrca_socket PRIVATE -Wall -Wextra -Werror)
 
-# I/O 采集器只在 daemon 主线程访问探针，分析库和合成场景直接接收健康数据。
-add_executable(kylinrcad src/kylinrcad.cpp src/ring_buffer_consumer.cpp
-    src/io/collector.cpp)
+# 专项与正式入口共用探针生命周期、事件接收和 I/O 采集。
+add_library(kylinrca_bpf_capture STATIC src/bpf_probe.cpp src/ring_buffer_consumer.cpp src/io/collector.cpp)
+target_include_directories(kylinrca_bpf_capture PUBLIC include)
+target_link_libraries(kylinrca_bpf_capture PUBLIC kylinrca_logger PkgConfig::LIBBPF)
+target_compile_options(kylinrca_bpf_capture PRIVATE -Wall -Wextra -Werror)
+
+add_executable(kylinrcad src/kylinrcad.cpp)
 target_link_libraries(kylinrcad PRIVATE
-    kylinrca_socket kylinrca_config kylinrca_logger kylinrca_module_config kylinrca_cpu_collector
-    kylinrca_syscall_collector kylinrca_lock_collector kylinrca_memory_collector PkgConfig::LIBBPF)
+    kylinrca_bpf_capture kylinrca_socket kylinrca_config kylinrca_module_config kylinrca_cpu_collector
+    kylinrca_syscall_collector kylinrca_lock_collector kylinrca_memory_collector)
 target_compile_options(kylinrcad PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(kylinrcad PRIVATE
     KYLINRCA_SYSCALL_BPF_OBJECT="${SYSCALL_BPF_OBJECT}"
@@ -470,6 +377,21 @@ else()
         KYLINRCA_IO_BPF_OBJECT="${IO_BPF_OBJECT}")
     add_dependencies(kylinrcad lock_bpf io_bpf)
 endif()
+
+add_executable(kylinrca_probe_capture tests/probe_capture.cpp)
+target_link_libraries(kylinrca_probe_capture PRIVATE
+    kylinrca_bpf_capture kylinrca_daemon_analysis kylinrca_module_config kylinrca_cpu_collector kylinrca_lock_collector)
+target_compile_options(kylinrca_probe_capture PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(kylinrca_probe_capture PRIVATE KYLINRCA_CPU_BPF_OBJECT="${CPU_BPF_OBJECT}")
+add_dependencies(kylinrca_probe_capture cpu_bpf)
+if(KYLINRCA_CORE_ONLY)
+    target_compile_definitions(kylinrca_probe_capture PRIVATE KYLINRCA_IO_BPF_OBJECT="" KYLINRCA_LOCK_BPF_OBJECT="")
+else()
+    target_compile_definitions(kylinrca_probe_capture PRIVATE
+        KYLINRCA_IO_BPF_OBJECT="${IO_BPF_OBJECT}" KYLINRCA_LOCK_BPF_OBJECT="${LOCK_BPF_OBJECT}")
+    add_dependencies(kylinrca_probe_capture io_bpf lock_bpf)
+endif()
+add_test(NAME probe_capture_options COMMAND kylinrca_probe_capture --help)
 
 add_executable(kylinrca_client src/kylinrca_client.cpp)
 target_include_directories(kylinrca_client PRIVATE include)

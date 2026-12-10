@@ -1,10 +1,10 @@
 #include "io/collector.h"
+#include "bpf_counter.h"
 #include <bpf/bpf.h>
 #include <bpf/btf.h>
 #include <bpf/libbpf.h>
 #include <linux/btf.h>
 #include <cerrno>
-#include <algorithm>
 #include <vector>
 
 // 兼容性检查的辅助函数：解析给定 BTF 类型，确认它是指向内核 request 结构的指针。
@@ -85,16 +85,15 @@ bool read_io_probe_health(bpf_object* object, IoProbeHealth& health)
 {
     const int cpus = libbpf_num_possible_cpus();
     if (cpus <= 0) return false;
-    std::vector<__u64> values(cpus);
+    std::vector<uint64_t> values(cpus);
     // 读取一张按 CPU 分开的计数表；max_key 指定需要取最大值的项目，其他项目累加。
     const auto read = [&](const char* name, auto& output, int max_key) {
         const int fd = bpf_object__find_map_fd_by_name(object, name);
         if (fd < 0) return false;
         for (__u32 k = 0; k < output.size(); ++k) {
-            if (bpf_map_lookup_elem(fd, &k, values.data())) return false;
-            output[k] = 0;
-            for (auto v : values)
-                output[k] = int(k) == max_key ? std::max<uint64_t>(output[k], v) : output[k] + v;
+            const auto count = read_per_cpu_counter(fd, k, values, int(k) == max_key);
+            if (!count) return false;
+            output[k] = *count;
         }
         return true;
     };

@@ -14,7 +14,8 @@ I/O 的最近窗口和探针健康数据在 `io/report.h` 定义，由报告层�
 
 | 位置 | 职责 |
 | --- | --- |
-| `src/kylinrcad.cpp` | 配置、探针、CPU/内核健康与 Memory 采样、定时与停止通知 |
+| `src/kylinrcad.cpp` | 配置、CPU/内核健康与 Memory 采样、定时与停止通知 |
+| `src/bpf_probe.cpp` | 供 daemon 和专项共用的加载、挂载与断开流程 |
 | `src/daemon_analysis.cpp` | 分析线程独占 Analyzer，处理队列、结算窗口并制作快照 |
 | `IoSnapshot` | I/O 启用状态、累计计数、最近窗口、探针健康数据的值副本 |
 | `DaemonSnapshot` | 同批保存 status/top/report JSON 与供 Markdown 渲染的统一诊断 |
@@ -157,7 +158,7 @@ daemon 标准输出统一为逐行 JSON，每行形如 `{"type":"daemon_report",
 最后一行还包含同批的 `data.io_health`，可用 `jq -c 'select(.data.final) | .data.io_health'`
 核对退出时的 I/O 累计计数及探针健康。平时通过 `status.data.io` 查询这一组计数。
 同一个模块窗口可能被后续 Memory tick 再次携带，按窗口边界去重可恢复模块窗口序列。
-独立 smoke 工具继续记录各自的采集数据，告警数组使用同一诊断格式。daemon 运行日志走标准错误。
+原始事件专项与 daemon 共用探针和 RingBuffer 接收。daemon 运行日志走标准错误。
 
 ## Memory 查询与规则
 
@@ -252,7 +253,8 @@ SIGKILL 无法执行清理，确认旧进程退出后再手动删除残留路径
 无特权回归由一个 daemon_integration 用例运行，fixture 使用与真实 daemon 相同的
 analyze_events，避免另写一套分析流程。I/O 专用算法和配置的独立单测继续保留。
 check_daemon.py 包含完整实采验收：运行入口、Socket 场景、CPU/Lock 配置测试、
-I/O 共存与开关模式，以及共用的查询、连续 JSON 解析和采样记录。
+I/O 共存与开关模式，以及 CPU、I/O、Lock 原始探针专项和两种 Memory 模式。
+进程启动、就绪等待、Socket 查询、报告读取和清理由 `scripts/validation_common.py` 共用。
 
 ## 提交前完整验证
 
@@ -270,7 +272,8 @@ I/O 共存与开关模式，以及共用的查询、连续 JSON 解析和采样�
    同一测试核对 `kylinrca_client` 的三个查询与 Socket 快照一致，并检查客户端报错和退出码。
    合成事件不代表真实 BPF 实采已通过。
 
-2. 完整实采，默认包括三轮隔离 fio。I/O 场景同时启用 Memory，并验证 Syscall 失败率告警与恢复：
+2. 完整实采需要 BPF、BTF 和 loop 设备权限，并安装 `stress-ng`、`fio`、`losetup`、`bpftool`。
+   默认包括三轮隔离 fio，I/O 共存场景验证 Syscall 失败率告警与恢复：
 
    ```bash
    sudo python3 scripts/check_daemon.py
@@ -290,6 +293,11 @@ I/O 共存与开关模式，以及共用的查询、连续 JSON 解析和采样�
    sudo python3 scripts/check_daemon.py --suite config
    sudo python3 scripts/check_daemon.py --suite io --repeat 1
    sudo python3 scripts/check_daemon.py --suite modes
+   sudo python3 scripts/check_daemon.py --suite cpu
+   sudo python3 scripts/check_daemon.py --suite io-probe
+   sudo python3 scripts/check_daemon.py --suite lock
+   sudo python3 scripts/check_daemon.py --suite memory
+   sudo python3 scripts/check_daemon.py --suite pi-core --build build-core
    ```
 
 4. 在终端 1 运行 `sudo ./build/kylinrcad`。终端 2 分别用 `sudo ./build/kylinrca_client`

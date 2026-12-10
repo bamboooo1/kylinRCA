@@ -1,3 +1,4 @@
+#include "bpf_counter.h"
 #include "cpu/collector.h"
 
 #include "bpf_abi/cpu.h"
@@ -257,10 +258,10 @@ std::optional<uint64_t> read_probe_errors(int fd)
     std::vector<uint64_t> values(cpus);
     uint64_t total = 0;
     for (const uint32_t key : keys) {
-        if (bpf_map_lookup_elem(fd, &key, values.data()) != 0)
+        const auto count = read_per_cpu_counter(fd, key, values);
+        if (!count)
             return std::nullopt;
-        for (uint64_t value : values)
-            total += value;
+        total += *count;
     }
     return total;
 }
@@ -657,6 +658,24 @@ bool calculate_runtime_delta(
         return false;
     runtime_ns = runtime;
     window_ns = window;
+    return true;
+}
+
+bool read_cpu_probe_stats(bpf_object* object, std::array<uint64_t, CPU_STAT_MAX>& stats)
+{
+    auto* map = bpf_object__find_map_by_name(object, "cpu_stats");
+    const int cpus = libbpf_num_possible_cpus();
+    if (!map || cpus <= 0 || bpf_map__max_entries(map) != CPU_STAT_MAX ||
+        bpf_map__value_size(map) != sizeof(uint64_t) || bpf_map__type(map) != BPF_MAP_TYPE_PERCPU_ARRAY)
+        return false;
+
+    std::vector<uint64_t> values(cpus);
+    for (uint32_t key = 0; key < stats.size(); ++key) {
+        const auto count = read_per_cpu_counter(bpf_map__fd(map), key, values);
+        if (!count)
+            return false;
+        stats[key] = *count;
+    }
     return true;
 }
 

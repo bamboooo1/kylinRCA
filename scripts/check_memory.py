@@ -12,8 +12,7 @@ import sys
 import tempfile
 import time
 
-from check_io_analyzer import require, save, stop_monitor
-from check_daemon import read_daemon_reports
+from validation_common import read_daemon_reports, require, save, start_daemon, stop_monitor
 
 
 MIB = 1024 * 1024
@@ -86,22 +85,15 @@ def run_validation(args, output):
         rules = output / "memory.conf"
         rules.write_text(f"sample_interval_ms=250\navailable_trigger_percent={trigger:.9f}\n"
                          f"available_recovery_percent={recovery:.9f}\noom_available_percent=0\n")
-        daemon_command = [str(args.build / "kylinrcad"), "--config", str(common), "--memory-config", str(rules)]
+        daemon_options = ("--memory-config", str(rules))
+        daemon_command = [str(args.build / "kylinrcad"), "--config", str(common), *daemon_options]
         cli = [str(args.build / "kylinrca_client"), "--socket", str(socket_path)]
         load_command = [sys.executable, "-c", WORKLOAD, str(load_bytes)]
         result.update(daemon_command=daemon_command, cli=cli, workload_command=load_command,
                       load_mib=args.load_mib, baseline_samples_kib=baseline_samples_kib,
                       baseline_available_kib=baseline_kib, trigger_percent=trigger, recovery_percent=recovery)
 
-        log_path = output / "daemon.log"
-        with (output / "daemon.json").open("w") as reports, log_path.open("w") as log:
-            daemon = subprocess.Popen(daemon_command, stdout=reports, stderr=log)
-        deadline = time.monotonic() + 10
-        # bind 会先创建路径，Ready 才表示 listen 和分析线程均已启动。
-        while "[daemon] Ready" not in log_path.read_text():
-            require(daemon.poll() is None, f"daemon 启动失败，见 {log_path}")
-            require(time.monotonic() < deadline, "等待 Socket 超时")
-            time.sleep(0.02)
+        daemon = start_daemon(args.build, output, options=daemon_options)
 
         samples = set()
         query_count = 0

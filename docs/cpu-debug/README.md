@@ -1,5 +1,7 @@
 # CPU 调度、线程身份与窗口统计修复学习记录
 
+本文中的独立采集命令对应历史版本。现行 CPU 普通压力、过量订阅与原始探针专项由 `sudo python3 scripts/check_daemon.py --suite cpu` 运行。
+
 日期：2026-11-12。平台：Ubuntu / WSL2，6.18.33.2-microsoft-standard-WSL2，x86_64。
 本轮基于 feat/cpu-rca 的 83167d3，在 fix/cpu-timing 上修改。没有自动提交或推送。
 

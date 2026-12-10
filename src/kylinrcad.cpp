@@ -1,3 +1,4 @@
+#include "bpf_probe.h"
 #include "config_manager.h"
 #include "daemon_analysis.h"
 #include "unix_socket_server.h"
@@ -13,22 +14,18 @@
 #include "ring_buffer_consumer.h"
 #include "syscall/collector.h"
 #include "syscall/config.h"
-#include "tracer_bpf_config.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <functional>
 #include <csignal>
 #include <iostream>
-#include <memory>
 #include <string_view>
 #include <string>
 #include <stdexcept>
 #include <thread>
 #include <utility>
-#include <vector>
 
 namespace {
 
@@ -46,65 +43,12 @@ void request_stop(int)
     stop_requested.store(true, std::memory_order_relaxed);
 }
 
-// 统一管理每个模块的 BPF 对象与挂载连接，复用“打开、加载、配置、登记接收、挂载”的启动流程。
-struct Probe {
-    /*智能指针*/
-    std::unique_ptr<bpf_object, decltype(&bpf_object__close)> object{nullptr, bpf_object__close};
-    using Link = std::unique_ptr<bpf_link, decltype(&bpf_link__destroy)>;
-    std::vector<Link> links;
-
-    // 主线程按模块开关调用：加载 path 指向的对象，调用模块配置函数，登记事件缓冲区并挂载探针。
-    // name 用于定位模块日志；任一步失败返回 false，由调用方结束启动，已持有资源随对象释放。
-    bool start(const char* name, const char* path, const std::function<bool(bpf_object*)>& configure,
-               RingBufferConsumer& consumer, Logger& runtime_log)
-    {
-        // 定义了一个叫 fail 的小函数。以后哪里启动失败，就把错误消息交给它。它会写一条日志，再返回 false。
-        const auto fail = [&](const char* message) {
-            runtime_log.log(LogLevel::Error, name, message);
-            return false;
-        };
-        // 按 path 打开并解析 .bpf.o 文件，`nullptr` 表示使用默认选项。`object.reset(...)` 把返回的指针交给智能指针 object 管理。
-        object.reset(bpf_object__open_file(path, nullptr));
-        if (!object)
-            return fail("Cannot open BPF object");
-        if (bpf_object__load(object.get()) != 0) // 将bpf对象指针加载到内核
-            return fail("Cannot load BPF object");
-        // Syscall、CPU、Lock 使用通用采集进程配置；I/O 只有自己的设备配置表，不能写不存在的通用表。
-        if ((std::string_view(name) != "io" && !configure_tracer_pid(object.get())) ||
-            !configure(object.get()))
-            return fail("Cannot configure BPF maps");
-        if (!consumer.add(object.get()))
-            return fail("Cannot add BPF ring buffer");
-
-        // 反向遍历本项目的程序定义，让 Syscall、Lock 的结束处理先于开始处理挂载。
-        for (auto* program = bpf_object__prev_program(object.get(), nullptr);
-             program; program = bpf_object__prev_program(object.get(), program)) {
-            Link link(bpf_program__attach(program), bpf_link__destroy);
-            if (!link)
-                return fail("Cannot attach BPF program");
-            links.push_back(std::move(link));
-        }
-        runtime_log.log(LogLevel::Info, name, "BPF probe attached");
-        return true;
-    }
-
-    // 主线程退出时调用：逐一销毁挂载连接，停止继续采集；保留 BPF 对象和表，供读取最终计数。
-    void detach()
-    {
-        while (!links.empty())
-            links.pop_back();
-    }
-};
-
 // daemon 主线程按配置启动采集和分析线程。公共窗口与 Memory 各有期限，到期后复用队列通知 worker。
 // 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
 int run(const AppConfig& config, const CpuConfig& cpu_config,
         const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config,
         const SyscallConfig& syscall_config)
 {
-    //logger.h里的class Logger定义了类型，说明了每个Logger 对象有哪些成员和方法。
-    //Logger::Logger(LogLevel minimum) : minimum_(minimum) {} 实现了构造函数。
-    //创建 runtime_log 时会执行它，把传进来的 config.log_level 存到这个对象自己的 minimum_ 里。
     Logger runtime_log(config.log_level);
     if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
         !config.enable_io && !config.enable_memory) {
@@ -125,10 +69,10 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     EventQueue queue;//把主线程收到的数据交给分析线程
 
     //分别持有对应的 BPF 对象和挂载连接
-    Probe syscall_probe;
-    Probe cpu_probe;
-    Probe lock_probe;
-    Probe io_probe;
+    BpfProbe syscall_probe;
+    BpfProbe cpu_probe;
+    BpfProbe lock_probe;
+    BpfProbe io_probe;
 
     RingBufferConsumer consumer(queue); // 统一接收四个 BPF 对象的事件，再把副本送入公共队列。
 
@@ -139,11 +83,7 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     }
     const uint64_t started_ns = cpu_monotonic_ns();
 
-    /*KYLINRCA_SYSCALL_BPF_OBJECT 是 CMake 在编译时传给 C++ 的宏，
-    所以你在 kylinrcad.cpp 前面找不到它的声明。
-    它展开后就是 syscall.bpf.o 的文件路径。
-    start() 把这个路径接收到参数 path 里，再调用 bpf_object__open_file(path, nullptr) 
-    打开文件。这一步才得到那份 bpf_object。*/
+    // 对象路径由构建提供，模块回调只补写各自的 Map。
     if ((config.enable_syscall &&
          !syscall_probe.start("syscall", KYLINRCA_SYSCALL_BPF_OBJECT,
                               configure_syscall_namespace, consumer, runtime_log)) ||
@@ -162,7 +102,7 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
         return 1;
 
     CpuUsageSampler sampler;
-    if (config.enable_cpu && !sampler.start(cpu_probe.object.get())) {
+    if (config.enable_cpu && !sampler.start(cpu_probe.object())) {
         runtime_log.log(LogLevel::Error, "cpu", "Cannot establish /proc and BPF snapshot baseline");
         return 1;
     }
@@ -220,7 +160,7 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
         if (tick.advance_window && config.enable_io) {
             // 探针健康计数与已经采到的 I/O 事件独立；读取失败时报告缺失，保留事件窗口。
             tick.io.emplace();
-            if (!read_io_probe_health(io_probe.object.get(), *tick.io)) {
+            if (!read_io_probe_health(io_probe.object(), *tick.io)) {
                 runtime_log.log(LogLevel::Warn, "io", "Cannot read probe health maps");
                 tick.io.reset();
             }
@@ -247,7 +187,7 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     final_tick.final = true;
     if (config.enable_io) {
         final_tick.io.emplace();
-        if (!read_io_probe_health(io_probe.object.get(), *final_tick.io)) {
+        if (!read_io_probe_health(io_probe.object(), *final_tick.io)) {
             runtime_log.log(LogLevel::Error, "io", "Cannot read final probe health maps");
             result = 1;
             final_tick.io.reset();
