@@ -5,6 +5,7 @@
 #include "cpu_analyzer.h"
 #include "io_snapshot.h"
 #include "lock_analyzer.h"
+#include "memory_analyzer.h"
 #include "syscall_analyzer.h"
 
 #include <memory>
@@ -14,7 +15,8 @@
 struct AnalysisProgress {
     uint64_t started_ns = 0; //本次运行从什么时候开始。
     uint64_t window_start_ns = 0; //当前窗口从什么时候开始
-    uint64_t updated_ns = 0; // 窗口结束=最近一次更新的时间戳，既可以是有事件的窗口，也可以是空窗口。
+    uint64_t updated_ns = 0; // 最近一次发布所用的 tick 时间，可来自公共窗口或独立 Memory 样本。
+    uint64_t window_end_ns = 0; // 最近一次公共窗口的结束时间；Memory 单独发布时保持原值。
     uint64_t completed_windows = 0; // 已经完成的窗口数量。
     uint64_t syscall_events = 0; // 已经处理的 syscall_event 数量。
     uint64_t cpu_events = 0;
@@ -53,6 +55,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const CpuUsageObservation& cpu_window,
                                   const CpuAnalyzer& cpu_analysis,
                                   const LockAnalyzer& lock_analysis,
-                                  const IoSnapshot& io_state);
+                                  const IoSnapshot& io_state,
+                                  const MemorySnapshot& memory);
 
 #endif

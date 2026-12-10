@@ -144,6 +144,8 @@ AppConfig ConfigManager::parse(std::istream& input)
             candidate.enable_lock = parse_bool(value, line);
         } else if (key == "enable_io") {
             candidate.enable_io = parse_bool(value, line);
+        } else if (key == "enable_memory") {
+            candidate.enable_memory = parse_bool(value, line);
         } else {
             fail(line, "unknown key: " + key);
         }
