@@ -270,7 +270,8 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=("both", "contention", "uncontended"), default="both")
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--rounds", type=int, default=3,
+                        help="每个选定的 mutex 场景重复的轮数（默认 3）")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--hold-ms", type=int, default=100)
     parser.add_argument("--build-dir", type=Path, default=root / "build")

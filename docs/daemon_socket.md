@@ -1,50 +1,10 @@
 # daemon 统一快照、诊断与 Socket 查询
 
 `kylinrcad` 统一采集 Syscall、CPU、Lock、I/O 和 Memory。`kylinrca_client` 通过 Unix Domain Socket
-查询状态、热点和已有报告。启动和查询命令见 [README](../README.md#查询运行中的-daemon)。
+查询状态、热点和已有报告。启动和查询命令见 [README](../README.md#启动与查询)。
 
-## 职责与数据流
-
-五个模块的用户态代码按模块名放在 `include/` 和 `src/` 下，例如 CPU 的分析接口是
-`include/cpu/analyzer.h`，实现是 `src/cpu/analyzer.cpp`。每个模块都可按
-`collector`、`config`、`analyzer`、`report` 的职责查找代码。Lock 和 Syscall
-的用户态采集配置在各自的 `collector.h`，事件仍由公共 RingBuffer 接收。
-CPU 的采集辅助实现与 Memory 的原始样本类型分别归在模块的 `collector/` 子目录，
-I/O 的最近窗口和探针健康数据在 `io/report.h` 定义，由报告层接入统一快照。
-
-| 位置 | 职责 |
-| --- | --- |
-| `src/kylinrcad.cpp` | 配置、CPU/内核健康与 Memory 采样、定时与停止通知 |
-| `src/bpf_probe.cpp` | 供 daemon 和专项共用的加载、挂载与断开流程 |
-| `src/daemon_analysis.cpp` | 分析线程独占 Analyzer，处理队列、结算窗口并制作快照 |
-| `IoSnapshot` | I/O 启用状态、累计计数、最近窗口、探针健康数据的值副本 |
-| `DaemonSnapshot` | 同批保存 status/top/report JSON 与供 Markdown 渲染的统一诊断 |
-| `src/daemon_snapshot.cpp` | 调用各模块的报告接口，汇总已确认的告警并组装快照 |
-| `src/diagnosis_reporter.cpp` | 从同一份诊断结果渲染 JSON 和 Markdown |
-| `SnapshotStore` | 唯一共享仓库，在锁外准备快照，仅在交换或读取共享指针时加锁 |
-| `src/unix_socket_server.cpp` | 独立线程接收请求，读取只读快照，在锁外发送答案 |
-
-原来的 IoSnapshotStore 已合入统一发布机制。模块负责分析，快照负责保存结果，
-Socket 负责通信；查询不重新分析，也不直接访问 Analyzer。
-
-主线程把事件和 AnalysisTick 放进 EventQueue。事件用于累计统计，只有分析线程处理
-tick 时才结算并发布快照。Lock 和 I/O 按完成时间判断归属，跨到下一窗口的记录先暂存，
-等 tick 打开相应窗口后再加入统计。恰好在结束边界的记录，Lock 计入下一窗，
-I/O 计入当前窗。
-
-Memory 样本在主线程读取 procfs 后移入 `AnalysisTick.memory`，由队列持有直到 worker 取走。
-当只有 Memory 到期时，worker 更新 Memory 结果与快照的 `updated_ns`，公共窗口边界和
-`completed_windows` 沿用上一次公共 tick。Syscall 的热点继续读取最近完成的公共窗口。
-Memory 与公共窗口同时到期时可合用一条 tick。
-
-如果一条 tick 跨过多个完整窗口，分析线程逐窗结算 Lock 和 I/O，每份结果在被替换前
-先发布，CPU 和 Syscall 沿用这条 tick 的同一份结果。SnapshotStore 对新查询提供最新
-快照，已经开始的查询可继续持有旧快照，直到使用完毕。
-排序、报告渲染和 Socket 收发都不持仓库锁，采集线程也不使用这把锁。
-
-停止时先结束 Socket 接待，再解除四种探针、消费尾部，投递 final tick。
-分析线程结算 Lock/I/O 尾窗，输出一条 `final=true` 的统一报告，队列关闭排空后退出。
-final tick 不增加公共窗口计数，也不确认新的 Syscall 告警。
+查询仅读取 daemon 已发布的快照。线程分工、窗口归属与异常规则见 [架构说明](../design.md)，
+模块开关与阈值见 [配置说明](module_configuration.md)。
 
 ## 最小协议
 
@@ -143,11 +103,6 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
 `medium` 表示已观察到异常，归因或部分旁证仍有限，例如仅有 CPU 使用率、Syscall 负返回值或 I/O 窗口出现拒收。
 `low` 表示异常成立但观察不到可归因的对象。无效 CPU runtime 保留 `runtime_valid=false`，统一证据中省略时长。
 
-Syscall 规则读 [syscall.conf.example](../config/syscall.conf.example)，用 `--syscall-config` 指定。
-对每个 PID 和调用编号按公共窗口计算失败率，默认至少 20 次、负返回值占比达到 80% 才告警。
-多个对象同时达标时选失败次数最多的对象，次数相同按 PID 和调用编号升序。
-下一完整窗未达门槛或为空时撤下相应告警。已有累计统计和热点仍用于排查，持续失败也可能来自应用预期的返回值。
-
 `report --format markdown` 从同一份诊断快照输出对象、窗口、置信度和证据。
 分开查询 JSON 和 Markdown 时，用 JSON 的 `snapshot_id` 与 Markdown 的 `Snapshot ID` 核对是否同一批次。
 
@@ -162,18 +117,7 @@ daemon 标准输出统一为逐行 JSON，每行形如 `{"type":"daemon_report",
 
 ## Memory 查询与规则
 
-Memory 默认关闭。在公共配置中设 `enable_memory=true`，用 `--memory-config`
-指定模块配置。省略该参数时使用 [memory.conf.example](../config/memory.conf.example)
-中相同的默认值。只开 Memory 时直接使用公共示例：
-
-```bash
-./build/kylinrcad --config config/memory-only.conf.example --memory-config config/memory.conf.example
-# 在另一终端运行
-./build/kylinrca_client --socket /tmp/kylinrca-memory.sock status
-./build/kylinrca_client --socket /tmp/kylinrca-memory.sock top
-./build/kylinrca_client --socket /tmp/kylinrca-memory.sock report
-./build/kylinrca_client --socket /tmp/kylinrca-memory.sock report --format markdown
-```
+Memory 的开启方式见 [README](../README.md#启动与查询)，参数和默认值见 [Memory 配置](module_configuration.md#memory)。
 
 | 读数 | 单位 | 用途 |
 | --- | --- | --- |
@@ -203,32 +147,8 @@ KiB 原始读数和累计计数的差值都有 `state` 和 `value`，例如有�
 下轮从本次的新基线开始做差。进程退出、无法访问、没有 VmRSS 和读取失败各自计数；
 权限策略若让内核返回 ENOENT，只能观察到进程路径消失。RSS 缺失不会中断系统级规则。
 
-| 告警 `type` | 触发 | 恢复 |
-| --- | --- | --- |
-| `MEMORY_PRESSURE` | 可用率 ≤ `available_trigger_percent`（默认 10%） | 可用率 ≥ `available_recovery_percent`（默认 15%） |
-| `MEMORY_RECLAIM_PRESSURE` | 直接回收速率 ≥ `direct_reclaim_trigger_pages_per_sec`（默认 2048 页/秒） | 速率 ≤ `direct_reclaim_recovery_pages_per_sec`（默认 256 页/秒） |
-| `MEMORY_OOM_RISK` | OOM kill 增加时立即触发；或可用率 ≤ `oom_available_percent`（默认 3%）且直接回收达到触发速率 | 可用率和回收速率均达到各自恢复阈值，且有效 OOM kill 差值为零 |
-
-触发和恢复分别要求连续 `trigger_samples`、`recovery_samples` 个样本，默认各两个。
-两个边界之间会中断连续计数；确认恢复前保留最近一次满足触发条件的证据窗口。
-必要证据中断时，受影响的告警及其连续计数随即撤下，可从 status 确认中断。
-可用率告警通常为 `medium`，伴随超阈值的直接回收时为 `high`；直接回收告警为 `high`。
-OOM 风险预警为 `medium`，观察到新增 OOM kill 时为 `high`。
-`evidence` 只写入本次触发窗口内有效的指标。所有时间戳使用 CLOCK_MONOTONIC 纳秒。
-首次计数采样只建立基线；可用率仍可参与判断，若首样本便触发，可用率窗口的起止相同。
-
-Ubuntu 实采验证脚本连续通过 CLI 查询三个命令，核对空闲期无告警、限额负载的 PID 和 RSS、
-系统告警、停止负载后的有效恢复，以及退出和 Socket 回收。脚本取启动前五次可用内存读数的中位数，
-把测试触发线和恢复线设在该值减去预计负载的 5/8、3/8 处，给停载后的系统波动留出空间。
-默认分配并写入 256 MiB，开始前核对系统和 cgroup v2 余量。结果含配置、日志和完整查询。
-如果等待超时，`results.json` 的 `phase_timeout` 会记录采样状态、有效样本数及可用率范围。
-
-```bash
-python3 scripts/check_memory.py --build build
-python3 scripts/check_memory.py --build build --sigint
-# 在具备 BPF 权限的 Ubuntu 上联合运行五个模块
-sudo python3 scripts/check_memory.py --build build --with-probes
-```
+`data.diagnoses` 用系统对象输出内存压力、直接回收和 OOM 风险告警，证据只包含当前触发窗口中有效的读数。
+确认恢复和证据中断都可能使告警撤下，可用上表状态和分项读数区分。 [Memory 分析规则](../design.md#memory)
 
 ## 路径与权限
 
@@ -238,71 +158,38 @@ sudo python3 scripts/check_memory.py --build build --with-probes
 正常退出或绑定后启动失败时，删除本进程创建的 Socket，保留父目录。
 SIGKILL 无法执行清理，确认旧进程退出后再手动删除残留路径。
 
-## 双方测试如何合并
-
-| 原测试 | 原覆盖重点 | 当前归属 |
-| --- | --- | --- |
-| event_queue_test.cpp | 长度/类型、副本、关闭排空和等待唤醒 | daemon_fixture.cpp 的队列检查 |
-| io_daemon_test.cpp | 四类型分发、I/O 边界、迟到、恢复、尾窗、并发快照 | 同一 fixture 的 I/O 边界检查 |
-| socket_server_fixture.cpp / socket_server_test.py | 三个查询、排序、断开、慢客户端、路径权限 | daemon_fixture.cpp / daemon_test.py，增加 I/O |
-| daemon_config_options_test.py | 模块参数错误和读取顺序 | daemon_test.py 的配置用例 |
-| check_daemon_socket.py | 三模块热点身份、runtime、协议、两种停止信号和重启 | check_daemon.py 的 socket 场景 |
-| check_daemon_io.py | 临时 loop、fio、四模块重叠、告警恢复和计数闭环 | 统一入口的 io/modes 场景，增加连续 Socket 查询 |
-| check_daemon_module_config.py | CPU/Lock 阈值触发与对照 | 统一入口的 config 场景，同时核对 Socket 阈值 |
-
-无特权回归由一个 daemon_integration 用例运行，fixture 使用与真实 daemon 相同的
-analyze_events，避免另写一套分析流程。I/O 专用算法和配置的独立单测继续保留。
-check_daemon.py 包含完整实采验收：运行入口、Socket 场景、CPU/Lock 配置测试、
-I/O 共存与开关模式，以及 CPU、I/O、Lock 原始探针专项和两种 Memory 模式。
-进程启动、就绪等待、Socket 查询、报告读取和清理由 `scripts/validation_common.py` 共用。
-
 ## 提交前完整验证
 
-1. 编译和无特权回归：
+在 Ubuntu 的完整构建上运行综合功能回归：
 
-   ```bash
-   cmake -S . -B build
-   cmake --build build -j4
-   ctest --test-dir build --output-on-failure
-   git diff --check
-   ```
+```bash
+ctest --test-dir build --output-on-failure
+sudo python3 -B scripts/check_daemon.py --build build --suite all
+```
 
-   daemon_integration 覆盖五模块查询、JSON/Markdown 逐字段比对、告警恢复、尾窗、健康计数、
-   模块禁用、配置生效、非法/分段请求、提前断开、8MiB 响应、慢客户端发布与路径清理。
-   同一测试核对 `kylinrca_client` 的三个查询与 Socket 快照一致，并检查客户端报错和退出码。
-   合成事件不代表真实 BPF 实采已通过。
+非特权回归包含五模块合成事件、JSON/Markdown 对照、配置、窗口边界、并发快照、慢连接、
+分段协议及 Socket 清理。`all` 运行一套综合功能回归，包括 Socket、模块配置、
+CPU 压力和原始探针、I/O、Lock、Memory 与开关模式。需要 BPF、BTF、临时 loop 权限和
+`stress-ng`、`fio`、`losetup`、`bpftool`。结果默认保存在 `/tmp/kylinrca-daemon-validation/run-*/results.json`，
+同目录保存环境、配置、查询原文和分场景日志。
 
-2. 完整实采需要 BPF、BTF 和 loop 设备权限，并安装 `stress-ng`、`fio`、`losetup`、`bpftool`。
-   默认包括三轮隔离 fio，I/O 共存场景验证 Syscall 失败率告警与恢复：
+```bash
+sudo python3 -B scripts/check_daemon.py --build build --suite cpu
+sudo python3 -B scripts/check_daemon.py --build build --suite io --repeat 1
+sudo python3 -B scripts/check_daemon.py --build build --suite io-probe
+sudo python3 -B scripts/check_daemon.py --build build --suite lock
+sudo python3 -B scripts/check_daemon.py --build build --suite memory
+sudo python3 -B scripts/check_daemon.py --build build-core --suite pi-core
+```
 
-   ```bash
-   sudo python3 scripts/check_daemon.py
-   ```
-
-   默认记录在 /tmp/kylinrca-daemon-validation/run-*，末尾打印实际位置。
-   results.json 的 passed 必须为 true；各场景记录查询原文、配置、命令与清理结果。
-   fio 只写本轮新建的 128MiB loop 镜像，100μs 是验收阈值，产品默认仍为 10ms。
-   CPU 热点身份检查需要测试线程进入前 10；繁忙机器需结合记录排查排名和 runtime。
-   Socket 场景持续六秒制造锁竞争，分别核对各测试进程的 PID 和锁地址，避免一次短负载
-   落在两次定时快照发布之间而未被查询观察到。查询只返回最近快照，不保存所有历史窗口。
-
-3. 可分场景定位失败，不必重复全部负载：
-
-   ```bash
-   sudo python3 scripts/check_daemon.py --suite socket
-   sudo python3 scripts/check_daemon.py --suite config
-   sudo python3 scripts/check_daemon.py --suite io --repeat 1
-   sudo python3 scripts/check_daemon.py --suite modes
-   sudo python3 scripts/check_daemon.py --suite cpu
-   sudo python3 scripts/check_daemon.py --suite io-probe
-   sudo python3 scripts/check_daemon.py --suite lock
-   sudo python3 scripts/check_daemon.py --suite memory
-   sudo python3 scripts/check_daemon.py --suite pi-core --build build-core
-   ```
-
-4. 在终端 1 运行 `sudo ./build/kylinrcad`。终端 2 分别用 `sudo ./build/kylinrca_client`
-   执行 `status`、`top`、`report`。确认三次查询都返回 `ok=true`。终端 1 按 Ctrl+C 后，
-   确认 Socket 路径消失，重启 daemon 后可以继续查询。
-
-5. PR 分别记录合成事件回归和实采的真实结果。B 拉取分支复测并 Review，作为合并验收。
-   2026-11-26 的历史实采记录保留在原报告中，不能代替本次统一快照改动的验收。
+- `--repeat` 只控制 `all` 或 `io` 中的 I/O 共存轮数，默认三轮，每轮以新建的 128 MiB loop 镜像运行 fio。
+  I/O 测试阈值写入临时配置。综合用例里的 pthread 竞争和无竞争对照各运行一次。
+- 需要重复 Lock 原始事件和分析回放时，用 `sudo python3 -B scripts/check_lock_rca.py --build-dir build --rounds 3`。
+  `--rounds` 分别应用于每个选定的 mutex 场景。专项重复与综合回归是不同的验证口径，W5 正式多轮稳定性验收另行开展。
+- CPU 压力期间以 `status.sampling.cpu` 和 `cpu_scheduling_evidence_valid` 核对连续已发布窗口，
+  并覆盖停载后结算的第一个窗口。同批报告用于匹配真实负载 PID/TID、runtime 和有效恢复窗。
+  该状态反映相邻 CPU 快照中特定错误计数汇总是否发生变化。CPU 原始专项提供逐项内核计数，
+  Socket 压力记录本身没有累计明细。
+- `python3 -B scripts/check_memory.py --build build` 可以普通用户执行 Memory 实采。256 MiB 为默认测试负载上限，
+  测试阈值按读到的空闲余量计算。日志随临时路径输出，超时详见对应的 `results.json`。
+- `pi-core` 适用于 Core-only 构建的核心采集检查。目标 ARM64 内核和实机部署证据见 [树莓派部署](pi_capability.md#当前部署与验收)。

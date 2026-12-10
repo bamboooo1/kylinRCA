@@ -1,8 +1,6 @@
 #include "bpf_counter.h"
 #include "cpu/collector.h"
 
-#include "bpf_abi/cpu.h"
-
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <sys/stat.h>
@@ -33,22 +31,9 @@ bool is_decimal_name(const std::string& name)
     return true;
 }
 
-/*
- * 读取单个 /proc/<pid>/task/<tid>/stat。
- *
- * comm 可能包含空格和右括号，因此仍然使用第一个左括号与最后一个
- * 右括号定位，不能直接用空格拆分整行。
- */
-bool read_thread_cpu_stat(
-    int pid,
-    int tid,
-    ThreadCpuStatSample& sample)
+// 线程与进程的 stat 字段相同，由调用方提供路径。comm 可能含空格和右括号，须先定位字段边界。
+bool read_task_cpu_stat(const std::string& path, int pid, int tid, ThreadCpuStatSample& sample)
 {
-    const std::string path =
-        "/proc/" + std::to_string(pid) +
-        "/task/" + std::to_string(tid) +
-        "/stat";
-
     std::ifstream file(path);
     std::string line;
 
@@ -187,12 +172,10 @@ bool read_all_thread_cpu_stats(int runtime_fd, ThreadCpuStatMap& samples)
             std::filesystem::directory_options::skip_permission_denied,
             task_error); //创建线程目录遍历器
 
-        while (!task_error && task_it != end) {
-            const std::string tid_name =
-                task_it->path().filename().string();
-
-            task_it.increment(task_error);
-
+        // 处理完当前目录项再推进，确保 TID 和 stat 路径属于同一线程，最后一项也可安全读取。
+        for (; !task_error && task_it != end; task_it.increment(task_error)) {
+            const auto& thread_path = task_it->path();
+            const std::string tid_name = thread_path.filename().string();
             if (!is_decimal_name(tid_name))
                 continue;
 
@@ -210,10 +193,7 @@ bool read_all_thread_cpu_stats(int runtime_fd, ThreadCpuStatMap& samples)
              * 扫描期间线程退出是正常竞态，只跳过该线程，不能让整个
              * 系统快照失败。
              */
-            if (read_thread_cpu_stat(
-                    pid,
-                    tid,
-                    sample)) {
+            if (read_task_cpu_stat((thread_path / "stat").string(), pid, tid, sample)) {
                 // 紧接着读取同一线程的 BPF 快照，缩小两种累计读数的采样时间差。
                 read_cpu_runtime(runtime_fd, sample);
                 samples[
@@ -381,107 +361,9 @@ bool read_system_cpu_stat(CpuStatSample& sample)
     return true;
 }
 
-/*
- *  /proc/<pid>/stat 输出形式：
- *  "2667 (sleep) S 326 2667 326 34816 2721 4194304 510 0 0 0 0 0 0 20 0 1 0 1675508 ..."
- */
-
-bool read_process_cpu_stat(
-    int pid,
-    ProcessCpuStatSample& sample)
+bool read_process_cpu_stat(int pid, ThreadCpuStatSample& sample)
 {
-    std::string path =
-        "/proc/" + std::to_string(pid) + "/stat";
-
-    std::ifstream file(path);
-
-    if (!file.is_open()) {
-        return false;
-    }
-
-    std::string line;
-
-    if (!std::getline(file, line)) {
-        return false;
-    }
-
-    // 定位进程名
-    std::size_t left_paren = line.find('('); //从左往右寻找第一个 '(' 出现的位置
-
-    std::size_t right_paren = line.rfind(')'); //从右往左找最后一个 ')'。
-
-    if (left_paren == std::string::npos ||
-        right_paren == std::string::npos ||
-        right_paren <= left_paren) {
-        return false;
-    }
-
-    try {
-        sample.pid = std::stoi(line.substr(0, left_paren));
-	    //从位置 0 开始，截取 left_paren 个字符，并转换成整数得到pid
-    } catch (...) { //如果捕获到异常，返回false
-        return false;
-    }
-
-    sample.comm = line.substr(left_paren + 1, right_paren - left_paren - 1); //截取括号内的进程名
-
-    if (right_paren + 2 >= line.size()) {
-        return false;
-    }
-
-    std::string rest =
-        line.substr(right_paren + 2); //从右括号之后的第二个位置开始截取，因为括号后紧接着是空格
-
-    std::istringstream iss(rest);
-
-    /*
-     * ')' 后面的字段从 stat 的第 3 字段开始：
-     *
-     * 3  state
-     * 4  ppid
-     * 5  pgrp
-     * 6  session
-     * 7  tty_nr
-     * 8  tpgid
-     * 9  flags
-     * 10 minflt
-     * 11 cminflt
-     * 12 majflt
-     * 13 cmajflt
-     * 14 utime
-     * 15 stime
-     */
-
-    long long ppid;
-    long long pgrp;
-    long long session;
-    long long tty_nr;
-    long long tpgid;
-
-    unsigned long long flags;
-    unsigned long long minflt;
-    unsigned long long cminflt;
-    unsigned long long majflt;
-    unsigned long long cmajflt;
-
-    if (!(iss
-          >> sample.state
-          >> ppid
-          >> pgrp
-          >> session
-          >> tty_nr
-          >> tpgid
-          >> flags
-          >> minflt
-          >> cminflt
-          >> majflt
-          >> cmajflt
-          >> sample.utime
-          >> sample.stime)) {
-        return false;
-    }
-
-    return true;
+    return pid > 0 && read_task_cpu_stat("/proc/" + std::to_string(pid) + "/stat", pid, pid, sample);
 }
 
 bool calculate_system_cpu_usage(
@@ -537,57 +419,6 @@ bool calculate_system_cpu_usage(
 
     return true;
 }
-
-bool calculate_process_cpu_usage(
-    const ProcessCpuStatSample& previous,
-    const ProcessCpuStatSample& current,
-    double elapsed_seconds,
-    long clock_ticks_per_second,
-    double& usage_percent)
-{
-    if (previous.pid != current.pid) {
-        return false;
-    }
-
-    if (elapsed_seconds <= 0.0) {
-        return false;
-    }
-
-    if (clock_ticks_per_second <= 0) {
-        return false;
-    }
-
-
-    std::uint64_t previous_cpu_time =
-        previous.utime + previous.stime; //用户态进程使用时间与内核时间
-
-    std::uint64_t current_cpu_time =
-        current.utime + current.stime;
-
-
-    if (current_cpu_time < previous_cpu_time) {
-        return false;
-    }
-
-
-    std::uint64_t cpu_delta_ticks =
-        current_cpu_time - previous_cpu_time;
-
-
-    double cpu_seconds =
-        static_cast<double>(cpu_delta_ticks)
-        / static_cast<double>(clock_ticks_per_second);
-
-
-    usage_percent =
-        cpu_seconds
-        / elapsed_seconds
-        * 100.0;
-
-
-    return true;
-}
-
 
 bool calculate_thread_cpu_usage(
     const ThreadCpuStatSample& previous,

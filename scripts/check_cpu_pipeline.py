@@ -14,34 +14,57 @@ CPU_ERRORS = ("bad_runqueue_timestamp", "bad_oncpu_timestamp", "ringbuf_drop",
               "wakeup_update_fail", "oncpu_update_fail", "requeue_update_fail")
 
 
-def validate_cpu_queries(replies, workers, started_ns, oversubscribed):
-    """用同批 status、top 和 report 核对目标线程、运行时间和两端空闲期。"""
+def validate_cpu_queries(replies, workers, started_ns, stopped_ns, oversubscribed):
+    """用负载时段的 status 检查采样健康，并以同批报告核对归因、runtime 和恢复。"""
     batches = {}
     for row in replies:
         response = row["response"]
         data = response["data"]
         batches.setdefault(data["snapshot_id"], {})[response["command"]] = data
-    samples = [row for _, row in sorted(batches.items())
-               if row.keys() >= {"status", "top", "report"} and row["top"]["cpu"]]
+    ordered = [row for _, row in sorted(batches.items())]
+    statuses = [row["status"] for row in ordered if "status" in row]
+    before = [s for s in statuses if s["updated_ns"] < started_ns]
+    during = [s for s in statuses if started_ns <= s["updated_ns"] < stopped_ns]
+    after = next((s for s in statuses if s["updated_ns"] >= stopped_ns), None)
+    require(started_ns < stopped_ns and before and during and after,
+            "missing CPU status around the workload")
+    # 最后一个重叠窗口可能到停载之后才结算，因此也要检查第一个停载后的 status。
+    health = [before[-1], *during, after]
+    require(health[-1]["snapshot_id"] - health[0]["snapshot_id"] + 1 == len(health),
+            "missing CPU status snapshot during the workload")
+    require(all(s["sampling"]["cpu"] == "ok" and s["cpu_scheduling_evidence_valid"] is True for s in health),
+            "CPU sampling or scheduling evidence unavailable during the workload")
+
+    samples = [row for row in ordered if row.keys() >= {"status", "top", "report"}
+               and row["top"]["cpu"] and row["report"]["cpu"]]
     require(len(samples) >= 9, "too few complete CPU snapshots")
+    idle = [row for row in samples if row["report"]["cpu"]["window_end_ns"] <= started_ns]
+    recovered = [row for row in samples if row["report"]["cpu"]["window_start_ns"] >= stopped_ns]
+    require(len(idle) >= 3 and len(recovered) >= 3, "missing CPU idle/recovery windows")
+    # 恢复时也要有有效调度证据，否则告警消失可能只是采样中断。
+    require(all(row["status"]["sampling"]["cpu"] == "ok"
+                and row["status"]["cpu_scheduling_evidence_valid"] is True
+                and not row["report"]["diagnoses"] for row in idle[:3] + recovered[-3:]),
+            "CPU idle/recovery unavailable or retained an alert")
+
     kind = "CPU_RUNQUEUE_PRESSURE" if oversubscribed else "CPU_HIGH_USAGE"
-    alerts = [(row["report"], item) for row in samples
-              for item in row["report"]["diagnoses"] if item["type"] == kind]
-    require(alerts, f"missing CPU diagnosis {kind}")
+    active = [row for row in samples if started_ns < row["report"]["updated_ns"] < stopped_ns]
+    alerts = [(row["report"], d) for row in active for d in row["report"]["diagnoses"]
+              if d["type"] == kind and d["target"]["kind"] == "thread"
+              and d["target"].get("tid") in workers.get(d["target"].get("pid"), ())
+              and started_ns < d["window"]["end_ns"] <= stopped_ns
+              and d["window"]["start_ns"] < d["window"]["end_ns"]]
+    require(alerts, f"missing CPU diagnosis {kind} attributed to a workload PID/TID during the load")
     latency = (alerts[0][0]["updated_ns"] - started_ns) / 1e9
     require(0 <= latency <= 10, "CPU alert did not start within 10 seconds of load")
-    require(all(row["status"]["sampling"]["cpu"] == "ok" and not row["report"]["diagnoses"]
-                for row in samples[:3] + samples[-3:]), "CPU idle/recovery missing or retained an alert")
     if oversubscribed:
         require(all(d["evidence"]["scheduling_evidence_valid"] and
                     d["evidence"]["max_runqueue_delay_ns"] >= report["cpu"]["thresholds"]["runqueue_delay_threshold_ns"]
                     for report, d in alerts), "CPU pressure lacks valid runqueue evidence")
     minimum_usage = 20 if oversubscribed else 80
-    hotspots = [item for row in samples for item in row["top"]["cpu"]["items"]
+    hotspots = [item for row in active for item in row["top"]["cpu"]["items"]
                 if item["pid"] in workers and item["usage_percent"] >= minimum_usage]
     require(workers and hotspots, "no workload PID or CPU hotspot above the expected usage")
-    require(any(d["target"].get("tid") in workers.get(d["target"].get("pid"), ())
-                for _, d in alerts), "no CPU alert attributed to a workload PID/TID")
     differences = []
     for item in hotspots:
         require(item["tid"] in workers[item["pid"]], "CPU hotspot TID does not belong to the worker PID")
@@ -52,7 +75,8 @@ def validate_cpu_queries(replies, workers, started_ns, oversubscribed):
         require(difference <= 15, "BPF and procfs hotspot utilization differs by more than 15 points")
         differences.append(difference)
     return {"passed": True, "type": kind, "windows": len(samples), "hot_samples": len(hotspots),
-            "alert_latency_seconds": latency, "max_usage_difference_pp": max(differences)}
+            "health_windows": len(health), "alert_latency_seconds": latency,
+            "max_usage_difference_pp": max(differences)}
 
 
 def run_cpu_case(build, output, oversubscribed):
@@ -91,10 +115,12 @@ def run_cpu_case(build, output, oversubscribed):
                 except (OSError, StopIteration):
                     continue
             require(load.wait(timeout=25) == 0, "CPU workload failed")
+            stopped_ns = time.monotonic_ns()
+            result.update(workload_started_ns=started_ns, workload_stopped_ns=stopped_ns)
             time.sleep(8)
         daemon.send_signal(signal.SIGTERM)
         require(daemon.wait(timeout=5) == 0 and not sock.exists(), "CPU daemon or Socket cleanup failed")
-        result.update(validate_cpu_queries(recorder.replies, workers, started_ns, oversubscribed))
+        result.update(validate_cpu_queries(recorder.replies, workers, started_ns, stopped_ns, oversubscribed))
         result["worker_pids"] = sorted(workers)
         return result
     except BaseException as error:

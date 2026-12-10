@@ -86,21 +86,12 @@ struct CpuStatSample {
     std::uint64_t steal = 0; //虚拟机被宿主机抢走的 CPU 时间
 };
 
-struct ProcessCpuStatSample {
-    int pid = 0;
-    std::string comm;
-    char state = '?';
-
-    std::uint64_t utime = 0;
-    std::uint64_t stime = 0;
-};
-
 /*
- * 全系统线程 CPU 快照中的一条记录。
+ * procfs CPU 快照中的一条记录。
  *
  * pid 是线程组 ID（进程 ID），tid 是具体线程 ID。utime/stime 来自
  * /proc/<pid>/task/<tid>/stat，用于计算每个线程在采样窗口内的 CPU
- * 使用率。
+ * 使用率。读取进程级 stat 时，tid 与 pid 相同，累计时间是该进程的汇总。
  */
 struct ThreadCpuStatSample {
     int pid = 0;
@@ -153,11 +144,11 @@ bool read_cpu_probe_stats(bpf_object* object, std::array<uint64_t, CPU_STAT_MAX>
 /* 采集器和主线程共享单调时钟口径，返回纳秒；取时失败返回 0。 */
 std::uint64_t cpu_monotonic_ns();
 
-/* 采集器和独立采样程序读取 /proc/stat 的系统累计时间，读取或解析失败返回 false。 */
+// 采集器和采样测试读取 /proc/stat 的系统累计时间，读取或解析失败返回 false。
 bool read_system_cpu_stat(CpuStatSample& sample);
 
-/* 独立采样程序读取指定 PID 的累计 CPU 时间，进程退出或字段不可读时返回 false。 */
-bool read_process_cpu_stat(int pid, ProcessCpuStatSample& sample);
+// 采样测试用正式解析器读取 /proc/<pid>/stat。无效 PID、进程退出或读取失败时返回 false。
+bool read_process_cpu_stat(int pid, ThreadCpuStatSample& sample);
 
 /* 采集器和独立采样程序用相邻系统样本计算使用率，累计值无法有效做差时返回 false。 */
 bool calculate_system_cpu_usage(
@@ -165,15 +156,7 @@ bool calculate_system_cpu_usage(
     const CpuStatSample& current,
     double& usage_percent);
 
-/* 独立采样程序用同一进程的相邻样本计算使用率；时间间隔或累计值不合规时返回 false。 */
-bool calculate_process_cpu_usage(
-    const ProcessCpuStatSample& previous,
-    const ProcessCpuStatSample& current,
-    double elapsed_seconds,
-    long clock_ticks_per_second,
-    double& usage_percent);
-
-/* 采集器按线程读取间隔计算使用率。生命周期不一致、时间或累计值异常时返回 false。 */
+// 根据相同任务的相邻读数计算使用率，优先用实际读取间隔。身份不一致或无法做差时返回 false。
 bool calculate_thread_cpu_usage(
     const ThreadCpuStatSample& previous,
     const ThreadCpuStatSample& current,

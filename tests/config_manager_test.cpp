@@ -1,5 +1,6 @@
 #include "config_manager.h"
 
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -27,14 +28,35 @@ void rejects(const std::string& text, const std::string& expected)
     throw std::runtime_error("invalid config accepted: " + text);
 }
 
+// CTest 的 config_example 直接加载两个实际文件，并核对它们能启用预期的采集入口。
+void check_examples(const std::filesystem::path& directory)
+{
+    const auto common = kylinrca::ConfigManager::load((directory / "kylinrca.conf.example").string());
+    require(common.log_level == kylinrca::LogLevel::Info && common.window_ms == 1000 &&
+            common.socket_path == "/run/kylinrca/kylinrca.sock" && common.enable_syscall &&
+            common.enable_cpu && common.enable_lock && common.enable_io && !common.enable_memory,
+            "bad common example");
+
+    const auto memory = kylinrca::ConfigManager::load((directory / "memory-only.conf.example").string());
+    require(memory.log_level == kylinrca::LogLevel::Info && memory.window_ms == 1000 &&
+            memory.socket_path == "/tmp/kylinrca-memory.sock" && !memory.enable_syscall &&
+            !memory.enable_cpu && !memory.enable_lock && !memory.enable_io && memory.enable_memory,
+            "bad memory-only example");
+}
+
 } // 本文件测试辅助函数命名空间结束
 
-// 覆盖默认值、合法输入、错误校验，以及解析失败时旧配置不被覆盖。
-int main()
+// 传入示例目录时检查真实配置文件，否则验证解析边界及错误处理。
+int main(int argc, char** argv)
 {
     using kylinrca::ConfigManager;
     using kylinrca::LogLevel;
     try {
+        require(argc <= 2, "Usage: kylinrca_config_test [config-directory]");
+        if (argc == 2) {
+            check_examples(argv[1]);
+            return 0;
+        }
         std::istringstream empty(""); //检验空配置是否保存默认值
         const auto defaults = ConfigManager::parse(empty);
         require(defaults.log_level == LogLevel::Info && defaults.window_ms == 1000 &&

@@ -35,12 +35,13 @@ def stop_monitor(process):
 
 
 def wait_for_log(process, log_path, marker):
-    """在退出或超时前等待就绪标记，失败时保留启动日志。"""
+    """等待就绪标记；提前退出时同时报告退出码和日志，负退出码代表信号。"""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         text = log_path.read_text()
-        if process.poll() is not None:
-            raise RuntimeError(f"Process exited during startup: {log_path}\n{text}")
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise RuntimeError(f"Process exited during startup (returncode={exit_code}): {log_path}\n{text}")
         if marker in text:
             return
         time.sleep(0.05)

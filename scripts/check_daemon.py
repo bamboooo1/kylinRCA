@@ -651,7 +651,8 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--suite", choices=("all", "socket", "config", "io", "io-probe", "modes", "cpu", "lock", "memory", "pi-core"),
                         default="all")
-    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--repeat", type=int, default=3,
+                        help="I/O 共存场景的轮数（all 或 io，默认 3），不影响 Lock 等其它场景")
     parser.add_argument("--threshold-us", type=int, default=100, help="仅调整临时 loop 验收阈值，产品默认仍为 10ms")
     parser.add_argument("--min-samples", type=int, default=10)
     parser.add_argument("--sigint", action="store_true")
