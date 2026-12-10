@@ -1,2 +1,0 @@
-/usr/bin/ar qc libkylinrca_lock_collector.a CMakeFiles/kylinrca_lock_collector.dir/src/lock/collector.cpp.o
-/usr/bin/ranlib libkylinrca_lock_collector.a

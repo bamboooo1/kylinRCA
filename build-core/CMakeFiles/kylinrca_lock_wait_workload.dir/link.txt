@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_lock_wait_workload.dir/link.d CMakeFiles/kylinrca_lock_wait_workload.dir/tests/lock_wait_workload.cpp.o -o kylinrca_lock_wait_workload

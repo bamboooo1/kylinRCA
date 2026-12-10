@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_toolchain_smoke.dir/link.d CMakeFiles/kylinrca_toolchain_smoke.dir/tests/toolchain_smoke.cpp.o -o kylinrca_toolchain_smoke

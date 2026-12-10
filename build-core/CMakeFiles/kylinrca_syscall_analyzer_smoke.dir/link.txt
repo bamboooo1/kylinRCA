@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_syscall_analyzer_smoke.dir/link.d CMakeFiles/kylinrca_syscall_analyzer_smoke.dir/tests/syscall_analyzer_smoke.cpp.o -o kylinrca_syscall_analyzer_smoke  libkylinrca_syscall_analysis.a

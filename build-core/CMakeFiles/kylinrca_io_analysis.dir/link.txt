@@ -1,2 +1,0 @@
-/usr/bin/ar qc libkylinrca_io_analysis.a CMakeFiles/kylinrca_io_analysis.dir/src/io/analyzer.cpp.o CMakeFiles/kylinrca_io_analysis.dir/src/io/report.cpp.o
-/usr/bin/ranlib libkylinrca_io_analysis.a

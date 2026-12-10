@@ -1,2 +1,0 @@
-/usr/bin/ar qc libkylinrca_cpu_collector.a CMakeFiles/kylinrca_cpu_collector.dir/src/cpu/collector.cpp.o
-/usr/bin/ranlib libkylinrca_cpu_collector.a

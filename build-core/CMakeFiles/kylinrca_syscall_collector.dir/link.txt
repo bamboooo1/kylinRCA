@@ -1,2 +1,0 @@
-/usr/bin/ar qc libkylinrca_syscall_collector.a CMakeFiles/kylinrca_syscall_collector.dir/src/syscall/collector.cpp.o
-/usr/bin/ranlib libkylinrca_syscall_collector.a

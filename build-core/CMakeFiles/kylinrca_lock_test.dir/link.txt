@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_lock_test.dir/link.d CMakeFiles/kylinrca_lock_test.dir/scenarios/lock_test.cpp.o -o kylinrca_lock_test

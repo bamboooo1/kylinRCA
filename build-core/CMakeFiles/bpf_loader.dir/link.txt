@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/bpf_loader.dir/link.d CMakeFiles/bpf_loader.dir/src/bpf_loader.cpp.o CMakeFiles/bpf_loader.dir/src/event_queue.cpp.o CMakeFiles/bpf_loader.dir/src/ring_buffer_consumer.cpp.o -o bpf_loader  libkylinrca_syscall_collector.a libkylinrca_syscall_analysis.a /usr/lib/x86_64-linux-gnu/libbpf.so

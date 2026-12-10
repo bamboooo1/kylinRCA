@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_memory_test.dir/link.d CMakeFiles/kylinrca_memory_test.dir/tests/memory_test.cpp.o -o kylinrca_memory_test  libkylinrca_daemon_analysis.a libkylinrca_module_config.a libkylinrca_memory_collector.a libkylinrca_syscall_analysis.a libkylinrca_lock_analysis.a libkylinrca_io_analysis.a

@@ -1,1 +1,0 @@
-/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_io_analyzer_smoke.dir/link.d CMakeFiles/kylinrca_io_analyzer_smoke.dir/tests/io_analyzer_smoke.cpp.o -o kylinrca_io_analyzer_smoke  libkylinrca_io_analysis.a

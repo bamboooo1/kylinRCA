@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/bamboo/projects/kylinRCA/build-core/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
