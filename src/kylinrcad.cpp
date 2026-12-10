@@ -1,19 +1,18 @@
 #include "config_manager.h"
 #include "daemon_analysis.h"
 #include "unix_socket_server.h"
-#include "cpu_bpf_config.h"
-#include "cpu_config.h"
-#include "lock_config.h"
-#include "cpu_runtime_sampler.h"
-#include "cpu_usage_sampler.h"
-#include "io_config.h"
-#include "io_snapshot.h"
-#include "lock_analyzer.h"
-#include "lock_bpf_config.h"
-#include "memory_config.h"
-#include "proc_memory_sampler.h"
+#include "cpu/collector.h"
+#include "cpu/config.h"
+#include "lock/config.h"
+#include "io/config.h"
+#include "io/collector.h"
+#include "lock/analyzer.h"
+#include "lock/collector.h"
+#include "memory/config.h"
+#include "memory/collector.h"
 #include "ring_buffer_consumer.h"
-#include "syscall_bpf_config.h"
+#include "syscall/collector.h"
+#include "syscall/config.h"
 #include "tracer_bpf_config.h"
 
 #include <algorithm>
@@ -100,7 +99,8 @@ struct Probe {
 // daemon 主线程按配置启动采集和分析线程。公共窗口与 Memory 各有期限，到期后复用队列通知 worker。
 // 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
 int run(const AppConfig& config, const CpuConfig& cpu_config,
-        const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config)
+        const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config,
+        const SyscallConfig& syscall_config)
 {
     //logger.h里的class Logger定义了类型，说明了每个Logger 对象有哪些成员和方法。
     //Logger::Logger(LogLevel minimum) : minimum_(minimum) {} 实现了构造函数。
@@ -175,7 +175,7 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
                                                    : std::chrono::steady_clock::time_point::max();
     ProcMemorySampler memory_sampler;
     DaemonAnalysisSettings analysis_settings{config, cpu_config.analyzer, lock_config.analyzer,
-                                             io_config.analyzer, memory_config};
+                                             io_config.analyzer, memory_config, syscall_config.analyzer};
     SnapshotStore snapshots(initial_daemon_snapshot(analysis_settings, started_ns));
     UnixSocketServer query_server(config.socket_path, snapshots);
     try {
@@ -215,18 +215,14 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
         if (stop_requested.load(std::memory_order_relaxed))
             break;
         tick.advance_window = std::chrono::steady_clock::now() >= next_tick;
-        if (tick.advance_window && config.enable_cpu && !sampler.sample(tick.cpu)) {
-            runtime_log.log(LogLevel::Error, "cpu", "Cannot read CPU snapshot");
-            result = 1;
-            break;
-        }
+        if (tick.advance_window && config.enable_cpu && !sampler.sample(tick.cpu))
+            runtime_log.log(LogLevel::Warn, "cpu", "Cannot read CPU snapshot");
         if (tick.advance_window && config.enable_io) {
-            // 主线程读取内核累计健康计数，把结果随定时消息交给分析线程；读取失败停止运行。
+            // 探针健康计数与已经采到的 I/O 事件独立；读取失败时报告缺失，保留事件窗口。
             tick.io.emplace();
             if (!read_io_probe_health(io_probe.object.get(), *tick.io)) {
-                runtime_log.log(LogLevel::Error, "io", "Cannot read probe health maps");
-                result = 1;
-                break;
+                runtime_log.log(LogLevel::Warn, "io", "Cannot read probe health maps");
+                tick.io.reset();
             }
         }
         tick.timestamp_ns = cpu_monotonic_ns();
@@ -261,8 +257,6 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     // 关闭只表示后续不再生产消息，不清空队列；等待分析线程排空并输出最终结果。
     queue.close();
     worker.join();
-    // 分析线程已退出，此时读取的是最终 I/O 状态；禁用模块时也明确输出 enabled=false。
-    std::cout << io_snapshot_json(snapshots.read()->io) << '\n' << std::flush;
     return result;
 }
 
@@ -274,13 +268,15 @@ int main(int argc, char** argv)
 {
     const std::string_view usage =
         "Usage: kylinrcad [--config PATH] [--cpu-config PATH] [--lock-config PATH]"
-        " [--io-config PATH] [--memory-config PATH]\n";
+        " [--io-config PATH] [--memory-config PATH] [--syscall-config PATH]\n";
     AppConfig config;
     CpuConfig cpu_config;
     LockConfig lock_config;
     IoConfig io_config;
     MemoryConfig memory_config;
+    SyscallConfig syscall_config;
     bool app_seen = false, cpu_seen = false, lock_seen = false, io_seen = false, memory_seen = false;
+    bool syscall_seen = false;
     try {
         for (int i = 1; i < argc; ++i) {
             const std::string_view option(argv[i]);
@@ -304,6 +300,9 @@ int main(int argc, char** argv)
             } else if (option == "--memory-config" && !memory_seen) {
                 memory_config = MemoryConfig::load(argv[++i]);
                 memory_seen = true;
+            } else if (option == "--syscall-config" && !syscall_seen) {
+                syscall_config = SyscallConfig::load(argv[++i]);
+                syscall_seen = true;
             } else {
                 throw std::runtime_error("unknown or duplicate option: " + std::string(option));
             }
@@ -315,5 +314,5 @@ int main(int argc, char** argv)
     }
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
-    return run(config, cpu_config, lock_config, io_config, memory_config);
+    return run(config, cpu_config, lock_config, io_config, memory_config, syscall_config);
 }

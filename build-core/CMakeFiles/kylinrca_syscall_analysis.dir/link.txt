@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_syscall_analysis.a CMakeFiles/kylinrca_syscall_analysis.dir/src/syscall/analyzer.cpp.o CMakeFiles/kylinrca_syscall_analysis.dir/src/syscall/report.cpp.o
+/usr/bin/ranlib libkylinrca_syscall_analysis.a

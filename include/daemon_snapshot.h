@@ -2,17 +2,20 @@
 #define KYLINRCA_DAEMON_SNAPSHOT_H
 
 #include "config_manager.h"
-#include "cpu_analyzer.h"
-#include "io_snapshot.h"
-#include "lock_analyzer.h"
-#include "memory_analyzer.h"
-#include "syscall_analyzer.h"
+#include "cpu/analyzer.h"
+#include "diagnosis.h"
+#include "io/report.h"
+#include "lock/analyzer.h"
+#include "memory/analyzer.h"
+#include "syscall/analyzer.h"
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 struct AnalysisProgress {
+    uint64_t snapshot_id = 0;
     uint64_t started_ns = 0; //本次运行从什么时候开始。
     uint64_t window_start_ns = 0; //当前窗口从什么时候开始
     uint64_t updated_ns = 0; // 最近一次发布所用的 tick 时间，可来自公共窗口或独立 Memory 样本。
@@ -22,6 +25,7 @@ struct AnalysisProgress {
     uint64_t cpu_events = 0;
     uint64_t lock_events = 0;
     uint64_t io_events = 0;
+    bool final = false;
 };
 
 /*快照*/
@@ -29,15 +33,16 @@ struct DaemonSnapshot {
     std::string status_json;
     std::string top_json;
     std::string report_json;
-    IoSnapshot io; // 同批发布的 I/O 最终状态，供退出时输出 io_status，包含尾窗和健康计数。
+    DiagnosisReport diagnosis_report;
+    IoSnapshot io; // 同批发布的 I/O 明细，保留尾窗和健康计数。
 };
 
 class SnapshotStore {
 public:
     // 启动时保存第一份只读快照；分析器仍由分析线程独占。
     explicit SnapshotStore(DaemonSnapshot initial_snapshot);
-    // 锁外准备结果，仅替换指针时持锁；已有读者可继续使用旧快照。
-    void publish(DaemonSnapshot next_snapshot);
+    // 锁外准备结果，仅替换指针时持锁；向调用方返回本次发布版本，已有读者可继续使用旧快照。
+    std::shared_ptr<const DaemonSnapshot> publish(DaemonSnapshot next_snapshot);
     // 短暂加锁取得共享指针；序列化和 Socket 收发都在锁外完成。
     std::shared_ptr<const DaemonSnapshot> read() const;
 
@@ -56,6 +61,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const CpuAnalyzer& cpu_analysis,
                                   const LockAnalyzer& lock_analysis,
                                   const IoSnapshot& io_state,
-                                  const MemorySnapshot& memory);
+                                  const MemorySnapshot& memory,
+                                  const std::optional<Diagnosis>& syscall_diagnosis);
 
 #endif

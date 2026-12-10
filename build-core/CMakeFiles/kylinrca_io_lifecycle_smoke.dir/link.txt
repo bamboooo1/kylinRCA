@@ -1,0 +1,1 @@
+/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_io_lifecycle_smoke.dir/link.d CMakeFiles/kylinrca_io_lifecycle_smoke.dir/tests/io_lifecycle_smoke.cpp.o -o kylinrca_io_lifecycle_smoke

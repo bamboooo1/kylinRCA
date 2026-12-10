@@ -3,10 +3,11 @@
     收到事件后，它先检查版本、类型和长度，再打印字段；--analyze 同时输出窗口诊断。
     输出格式类似：
     [LOCK] timestamp_ns=… pid=4200 tid=4202 lock_addr=0x… futex_op=128 duration_ns=6000000 ret=0*/
-#include "lock_bpf_config.h"
+#include "bpf_abi/lock.h"
+#include "lock/collector.h"
 #include "tracer_bpf_config.h"
-#include "lock_analyzer.h"
-#include "json_reporter.h"
+#include "lock/analyzer.h"
+#include "lock/report.h"
 
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -126,7 +127,7 @@ uint64_t monotonic_ns()
 void report_window(EventContext& context)
 {
     if (context.analyzer.window_end_ns() != context.reported_end_ns) {
-        std::cout << JsonReporter::report_locks(context.analyzer) << std::flush;
+        std::cout << report_locks(context.analyzer) << std::flush;
         context.reported_end_ns = context.analyzer.window_end_ns();
     }
 }

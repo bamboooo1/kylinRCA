@@ -55,7 +55,7 @@ Build:
 cmake --build build
 ```
 
-## W4 统一采集进程
+## 统一采集进程
 
 构建后启动 `kylinrcad`，默认同时挂载 Syscall、CPU、Lock、I/O 探针：
 
@@ -63,12 +63,9 @@ cmake --build build
 sudo ./build/kylinrcad > /tmp/kylinrcad.json
 ```
 
-可用 `--config config/kylinrca.conf.example` 设置模块开关、CPU 采样与
-Lock/I/O 的公共窗口时长、日志等级。CPU、Lock、I/O 的专用规则使用各自的模块配置，
-分别通过 --cpu-config、--lock-config、--io-config 传入。至少启用一个采集模块。采集结果写到标准输出，
-运行日志走标准错误。
-CPU 和 Lock 按窗口输出 `cpu_summary` 和 `lock_summary`，Syscall 在退出时输出
-`syscall_summary`。各报告都是独立 JSON 文档，可用 `jq` 逐份读取。
+可用 `--config config/kylinrca.conf.example` 设置模块开关、公共窗口时长和日志等级。
+至少启用一个采集模块。daemon 每次发布快照时向标准输出写一条 `daemon_report` JSON，
+退出时最后一条的 `data.final` 为 `true`。运行日志写标准错误。
 
 看到 `[daemon] Ready` 后，可以在另一个终端用真实负载验证 Syscall、CPU、Lock 链路：
 
@@ -90,15 +87,17 @@ I/O 直接由 IoAnalyzer 处理事件、推进窗口和结算尾窗，daemon 负
 sudo ./build/kylinrcad --config config/kylinrca.conf.example \
   --cpu-config config/cpu.conf.example \
   --lock-config config/lock.conf.example \
-  --io-config config/io.conf.example
+  --io-config config/io.conf.example \
+  --syscall-config config/syscall.conf.example \
+  --memory-config config/memory.conf.example
 ~~~
 
-三个模块文件均可省略，省略参数保留现有默认值；Syscall 保留公共开关。
+模块配置文件均可省略，省略时使用各模块默认规则。
 CPU、Lock 参数说明、校验规则及实测记录见
 [模块配置与验证](docs/module_configuration.md)。
 
 产品默认 P95 阈值保持 10ms。
-真实验收统一由 check_daemon.py 运行；完整验收含 Socket、模块配置、四模块负载及开关模式：
+check_daemon.py 覆盖 Socket、模块配置、五模块共存与开关模式：
 
 ~~~bash
 sudo python3 scripts/check_daemon.py
@@ -127,16 +126,18 @@ sudo ./build/kylinrcad > /tmp/kylinrcad.json
 sudo ./build/kylinrca_client status
 sudo ./build/kylinrca_client top
 sudo ./build/kylinrca_client report
+sudo ./build/kylinrca_client report --format markdown
 ./build/kylinrca_client --help
 ```
 
 `status` 显示模块开关、事件计数和已结算窗口数。`top` 按模块列出最近窗口的起止时间、
 排序指标和最多 10 个热点，责任对象分别用 PID 和系统调用编号、PID 和 TID、PID 和锁地址、
-设备主次编号标识。没有可用窗口的模块显示为 `null`。`report` 返回各模块的详细统计和诊断。
-成功结果为 JSON，可追加 `| python3 -m json.tool` 缩进查看。失败信息写到标准错误，命令以非零状态退出。
+设备主次编号和进程 PID 标识。没有可用窗口的模块显示为 `null`。`report` 默认输出 JSON，
+其中的 `data.diagnoses` 是五模块当前告警数组。Markdown 直接输出可保存的文档，
+同一个 `snapshot_id` 的两种报告使用相同证据。失败信息写到标准错误，命令以非零状态退出。
 
 公共配置设 `enable_memory=true` 可采集内存。Memory 在 `status` 显示采样状态，
-在 `top` 按进程 RSS 排名，在 `report` 的 `data.diagnoses` 返回当前系统告警。
+在 `top` 按进程 RSS 排名，在统一报告里以系统为告警对象。
 采样配置、规则和 Ubuntu 验证命令见 [Memory 查询与规则](docs/daemon_socket.md#memory-查询与规则)。
 
 客户端默认连接 `/run/kylinrca/kylinrca.sock`。如果 daemon 的配置将 `socket_path`

@@ -1,4 +1,5 @@
-#include "cpu_analyzer.h"
+#include "cpu/analyzer.h"
+#include "cpu/collector.h"
 
 #include <cassert>
 #include <iostream>

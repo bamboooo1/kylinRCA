@@ -1,7 +1,7 @@
-#include "json_reporter.h"
+#include "syscall/report.h"
 #include "ring_buffer_consumer.h"
-#include "syscall_analyzer.h"
-#include "syscall_bpf_config.h"
+#include "syscall/analyzer.h"
+#include "syscall/collector.h"
 #include "tracer_bpf_config.h"
 
 #include <bpf/bpf.h>
@@ -163,7 +163,7 @@ int main()
             }
 
             // 11. 将真实内核事件统计转换成 JSON
-            std::cout << JsonReporter::report_syscalls(analyzer) << std::endl;
+            std::cout << report_syscalls(analyzer) << std::endl;
         }
     }
 

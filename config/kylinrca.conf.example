@@ -25,3 +25,4 @@ enable_memory=false
 # --lock-config config/lock.conf.example
 # --io-config config/io.conf.example
 # --memory-config config/memory.conf.example
+# --syscall-config config/syscall.conf.example

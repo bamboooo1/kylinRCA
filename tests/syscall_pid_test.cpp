@@ -1,5 +1,8 @@
 #include "event.h"
-#include "syscall_bpf_config.h"
+#include "syscall/collector.h"
+
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
 
 #include <array>
 #include <cerrno>

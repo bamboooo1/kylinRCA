@@ -1,5 +1,5 @@
-#include "io_analyzer.h"
-#include "json_reporter.h"
+#include "io/analyzer.h"
+#include "io/report.h"
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -52,7 +52,7 @@ int main() {
     check(s.count==100 && s.bytes==409600 && s.writes==100);
     check(s.avg_duration_ns==50 && s.p95_duration_ns==95 && s.p99_duration_ns==99 && s.io_latency);
     check(r.devices[1].errors==1 && !r.devices[1].io_latency);
-    check(JsonReporter::report_io(r).find("IO_LATENCY")!=std::string::npos);
+    check(report_io(r).find("IO_LATENCY")!=std::string::npos);
     check(a.finish_window(4000).devices.empty());
     check(a.finish_window(5000).devices.empty());
     check(!a.process(event(4000,1)));
@@ -83,8 +83,8 @@ int main() {
     check(stable.finish_window(6000).diagnoses[0].recovery_windows == 2);
     auto recovered = stable.finish_window(7000);
     check(recovered.diagnoses.empty() && recovered.devices.empty());
-    check(JsonReporter::report_io(recovery1).find("\"recovery_windows\":1") != std::string::npos);
-    check(JsonReporter::report_io(recovered).find("\"diagnoses\":[]") != std::string::npos);
+    check(report_io(recovery1).find("\"recovery_windows\":1") != std::string::npos);
+    check(report_io(recovered).find("\"diagnoses\":[]") != std::string::npos);
 
     // 交替异常不能累积；两个设备的异常序列独立。
     IoAnalyzer separate(1000, {10, 1});

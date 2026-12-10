@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_memory_collector.a CMakeFiles/kylinrca_memory_collector.dir/src/memory/collector.cpp.o
+/usr/bin/ranlib libkylinrca_memory_collector.a

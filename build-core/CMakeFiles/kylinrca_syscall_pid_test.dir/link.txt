@@ -1,0 +1,1 @@
+/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_syscall_pid_test.dir/link.d CMakeFiles/kylinrca_syscall_pid_test.dir/tests/syscall_pid_test.cpp.o -o kylinrca_syscall_pid_test  libkylinrca_syscall_collector.a /usr/lib/x86_64-linux-gnu/libbpf.so

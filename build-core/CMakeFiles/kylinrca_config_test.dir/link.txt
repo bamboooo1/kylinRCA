@@ -1,0 +1,1 @@
+/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_config_test.dir/link.d CMakeFiles/kylinrca_config_test.dir/tests/config_manager_test.cpp.o -o kylinrca_config_test  libkylinrca_config.a

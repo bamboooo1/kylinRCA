@@ -1,4 +1,4 @@
-#include "cpu_bpf_config.h"
+#include "cpu/collector.h"
 #include <bpf/libbpf.h>
 
 #include <cerrno>
@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 #include "event.h"
-#include "cpu_analyzer.h"
+#include "cpu/analyzer.h"
 
 
 static volatile sig_atomic_t running = 1;

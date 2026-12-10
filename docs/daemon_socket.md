@@ -1,16 +1,25 @@
-# daemon 统一快照与 Socket 查询（Issue #38）
+# daemon 统一快照、诊断与 Socket 查询
 
 `kylinrcad` 统一采集 Syscall、CPU、Lock、I/O 和 Memory。`kylinrca_client` 通过 Unix Domain Socket
 查询状态、热点和已有报告。启动和查询命令见 [README](../README.md#查询运行中的-daemon)。
 
 ## 职责与数据流
 
+五个模块的用户态代码按模块名放在 `include/` 和 `src/` 下，例如 CPU 的分析接口是
+`include/cpu/analyzer.h`，实现是 `src/cpu/analyzer.cpp`。每个模块都可按
+`collector`、`config`、`analyzer`、`report` 的职责查找代码。Lock 和 Syscall
+的用户态采集配置在各自的 `collector.h`，事件仍由公共 RingBuffer 接收。
+CPU 的采集辅助实现与 Memory 的原始样本类型分别归在模块的 `collector/` 子目录，
+I/O 的最近窗口和探针健康数据在 `io/report.h` 定义，由报告层接入统一快照。
+
 | 位置 | 职责 |
 | --- | --- |
 | `src/kylinrcad.cpp` | 配置、探针、CPU/内核健康与 Memory 采样、定时与停止通知 |
 | `src/daemon_analysis.cpp` | 分析线程独占 Analyzer，处理队列、结算窗口并制作快照 |
 | `IoSnapshot` | I/O 启用状态、累计计数、最近窗口、探针健康数据的值副本 |
-| `DaemonSnapshot` | 同批生成的 status/top/report JSON 和退出所需的 I/O 最终状态 |
+| `DaemonSnapshot` | 同批保存 status/top/report JSON 与供 Markdown 渲染的统一诊断 |
+| `src/daemon_snapshot.cpp` | 调用各模块的报告接口，汇总已确认的告警并组装快照 |
+| `src/diagnosis_reporter.cpp` | 从同一份诊断结果渲染 JSON 和 Markdown |
 | `SnapshotStore` | 唯一共享仓库，在锁外准备快照，仅在交换或读取共享指针时加锁 |
 | `src/unix_socket_server.cpp` | 独立线程接收请求，读取只读快照，在锁外发送答案 |
 
@@ -30,20 +39,22 @@ Memory 与公共窗口同时到期时可合用一条 tick。
 如果一条 tick 跨过多个完整窗口，分析线程逐窗结算 Lock 和 I/O，每份结果在被替换前
 先发布，CPU 和 Syscall 沿用这条 tick 的同一份结果。SnapshotStore 对新查询提供最新
 快照，已经开始的查询可继续持有旧快照，直到使用完毕。
-排序、JSON 生成和 Socket 收发都不持仓库锁，采集线程也不使用这把锁。
+排序、报告渲染和 Socket 收发都不持仓库锁，采集线程也不使用这把锁。
 
 停止时先结束 Socket 接待，再解除四种探针、消费尾部，投递 final tick。
-分析线程结算 Lock/I/O 尾窗并更新统一快照，队列关闭排空后退出。
-主线程读取最终 IoSnapshot，输出原有 io_status。final tick 不增加完整窗口计数。
+分析线程结算 Lock/I/O 尾窗，输出一条 `final=true` 的统一报告，队列关闭排空后退出。
+final tick 不增加公共窗口计数，也不确认新的 Syscall 告警。
 
 ## 最小协议
 
 - AF_UNIX、SOCK_STREAM，一次连接发送一个请求并读取一个响应，随后服务端关闭连接。
-- 请求区分大小写，以一个 LF（`\n`）结束：`status\n`、`top\n`、`report\n`。
+- 请求区分大小写，以一个 LF（`\n`）结束：`status\n`、`top\n`、`report\n`、`report-markdown\n`。
   不接受参数、空格或 CRLF；最多 64 字节，包含 LF。只处理第一行，其后内容忽略。
 - 请求可以分多次发送；响应也可能分多次收到，不能把一次 recv 当成消息边界。
 - 响应是 UTF-8 单行 JSON，以 LF 结束；客户端读取到 LF 即取得完整响应。
 - 成功：`{"ok":true,"command":"status","data":{...}}`。
+- Markdown 的多行正文封装在 `report-markdown` 响应的 `data.markdown` 字符串中。
+  CLI 使用 `report --format markdown` 请求并解码正文。默认 `report` 和显式 `--format json` 使用原来的 JSON 查询。
 - 空命令或未知命令：`{"ok":false,"error":"unknown_command"}`。
 - 超长命令：`{"ok":false,"error":"request_too_long"}`。
 - 不完整请求在断开或收发等待约 1 秒没有进展时关闭。发送使用 MSG_NOSIGNAL，
@@ -60,19 +71,25 @@ Memory 与公共窗口同时到期时可合用一条 tick。
 | `pid` | daemon 自身 PID |
 | `started_ns` | 本次开始初始化采集时的单调时钟时间 |
 | `updated_ns` | 当前快照对应的 tick 时间，首次为 started_ns |
+| `snapshot_id` | 本次 daemon 运行内递增的发布序号；同一 tick 的多次发布也各有一个序号 |
 | `completed_windows` | 已处理的公共 tick 数，启动时为 0，最终尾窗与单独的 Memory tick 均不计入 |
 | `window_ms` | 公共采样周期，Memory 有单独的 `sample_interval_ms` |
 | `modules` | syscall/cpu/lock/io/memory 的实际启用状态 |
 | `processed_events` | 分析线程自启动以来消费的四类事件数量，不包含 tick |
+| `sampling` | syscall/cpu/lock/io 的采样状态，取值为 disabled、waiting_for_sample、ok、unavailable |
+| `cpu_scheduling_evidence_valid` | 有 CPU 使用率窗口时报告调度证据的有效性；没有该窗口时为 null |
 | `memory` | Memory 采样状态、采样间隔和最近样本 |
 
 消费计数包含随后被分析器拒绝的事件，并非 BPF 内核总数。I/O 的 invalid、late、
 capacity_drops、字节数和探针健康数据保留在 report.io，Lock 细分计数保留在 report.lock。
 所有时间戳和耗时以纳秒计；时间戳使用 CLOCK_MONOTONIC，不是日历时间。
+Syscall、Lock 和 I/O 结算的空窗仍是可用窗口。CPU 当前使用率不可用时会中断连续确认并撤下 CPU 告警。
+CPU 使用率可读但调度证据不足时，保留使用率规则；I/O 健康读数缺失时 `report.io.probe=null`，
+该窗口已经收到的 I/O 事件仍可参与分析。
 
 ## top
 
-外层含 updated_ns、limit=10 和五个模块，每个模块有 window_start_ns、window_end_ns、
+外层含 snapshot_id、updated_ns、limit=10 和五个模块，每个模块有 window_start_ns、window_end_ns、
 sort_by、items。未启用或没有已结算结果时为 null，有窗口但没有热点时 items 为 []。
 
 | 模块 | 责任对象 | 主排序字段 |
@@ -98,7 +115,8 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
 
 ## report
 
-外层含 updated_ns、diagnoses 和四个已有模块报告；这些模块禁用时对应报告为 null。
+外层含 `snapshot_id`、`updated_ns`、`final`、`diagnoses` 和四个模块明细。
+禁用模块的明细为 null。原 `report` JSON 查询继续提供以下明细，供已有工具读取计数和阈值：
 
 - syscall：since_ns、until_ns、summary，summary 保留原 syscall_summary 格式。
   累计表仍清理已退出且超过 60 秒无事件的进程，不是永久历史档案。
@@ -108,11 +126,38 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
   独立 evidence_window_*，不标成当前窗口。
 - io：原 io_status，包含 enabled、累计计数、probe 和最近 report。
   已启用但还没有窗口时，io_status.report 为 null；诊断、拒收原因和健康字段不丢失。
-- diagnoses：当前确认的 Memory 告警数组。每项包含 type、target、window、confidence 和 evidence。
-  空数组时可查 status.memory 判断本轮是无告警、等待基线还是读数中断。
+- diagnoses：五模块当前已确认的告警数组。每项包含 `type`、`target`、`window`、
+  `confidence` 和 `evidence`。诊断窗口是采集证据的区间，恢复期间仍指向最近一次符合异常条件的窗口。
+  查到空数组时，可从 `status.sampling` 和 `status.memory` 了解哪些模块的采样可用。
 
-Socket 会移除原 Reporter 用于排版的换行，仅在完整响应末尾添加 LF。
-daemon 标准输出仍保留连续 JSON 文档格式，Syscall 总结可能跨行。
+| 类型 | 责任对象及证据 |
+| --- | --- |
+| `SYSCALL_ERROR_BURST` | `process` 的 `pid`，证据含调用编号、样本数、失败次数和失败率 |
+| `CPU_HIGH_USAGE` / `CPU_RUNQUEUE_PRESSURE` | `thread` 的 `pid`/`tid`，只有进程时用 `process`，归因证据不足时用 `unknown`；受害线程单独列在证据中 |
+| `LOCK_CONTENTION` | `lock` 的 `pid` 和十六进制 `lock_addr`，证据含等待线程数、平均和最大等待耗时 |
+| `IO_LATENCY` | `device` 的 `dev_major` 和 `dev_minor`，证据含触发窗口的 P95、P99、样本及拒收计数 |
+| `MEMORY_PRESSURE` / `MEMORY_RECLAIM_PRESSURE` / `MEMORY_OOM_RISK` | `system`，证据见下文 Memory 规则 |
+
+`high` 表示直接证据充分，例如有效的 CPU runtime、多个线程的锁等待或样本充足且窗口无拒收的 I/O 分位数。
+`medium` 表示已观察到异常，归因或部分旁证仍有限，例如仅有 CPU 使用率、Syscall 负返回值或 I/O 窗口出现拒收。
+`low` 表示异常成立但观察不到可归因的对象。无效 CPU runtime 保留 `runtime_valid=false`，统一证据中省略时长。
+
+Syscall 规则读 [syscall.conf.example](../config/syscall.conf.example)，用 `--syscall-config` 指定。
+对每个 PID 和调用编号按公共窗口计算失败率，默认至少 20 次、负返回值占比达到 80% 才告警。
+多个对象同时达标时选失败次数最多的对象，次数相同按 PID 和调用编号升序。
+下一完整窗未达门槛或为空时撤下相应告警。已有累计统计和热点仍用于排查，持续失败也可能来自应用预期的返回值。
+
+`report --format markdown` 从同一份诊断快照输出对象、窗口、置信度和证据。
+分开查询 JSON 和 Markdown 时，用 JSON 的 `snapshot_id` 与 Markdown 的 `Snapshot ID` 核对是否同一批次。
+
+### 标准输出迁移
+
+daemon 标准输出统一为逐行 JSON，每行形如 `{"type":"daemon_report","data":{...}}`，
+`data` 与该批次的 Socket `report` 数据一致，最后一行带 `data.final=true`。
+迁移旧脚本时可用 `jq -c 'select(.data.final) | .data.io'` 读取最终 I/O 状态，
+或从 `data.cpu`、`data.lock`、`data.syscall.summary` 读取对应模块明细。
+同一个模块窗口可能被后续 Memory tick 再次携带，按窗口边界去重可恢复模块窗口序列。
+独立 smoke 工具仍提供各自的模块输出，daemon 运行日志走标准错误。
 
 ## Memory 查询与规则
 
@@ -126,6 +171,7 @@ Memory 默认关闭。在公共配置中设 `enable_memory=true`，用 `--memory
 ./build/kylinrca_client --socket /tmp/kylinrca-memory.sock status
 ./build/kylinrca_client --socket /tmp/kylinrca-memory.sock top
 ./build/kylinrca_client --socket /tmp/kylinrca-memory.sock report
+./build/kylinrca_client --socket /tmp/kylinrca-memory.sock report --format markdown
 ```
 
 | 读数 | 单位 | 用途 |
@@ -217,12 +263,12 @@ I/O 共存与开关模式，以及共用的查询、连续 JSON 解析和采样�
    git diff --check
    ```
 
-   daemon_integration 覆盖四模块查询、窗口与累计区分、告警恢复、尾窗、健康计数、
+   daemon_integration 覆盖五模块查询、JSON/Markdown 逐字段比对、告警恢复、尾窗、健康计数、
    模块禁用、配置生效、非法/分段请求、提前断开、8MiB 响应、慢客户端发布与路径清理。
    同一测试核对 `kylinrca_client` 的三个查询与 Socket 快照一致，并检查客户端报错和退出码。
    合成事件不代表真实 BPF 实采已通过。
 
-2. 完整实采，默认包括三轮隔离 fio：
+2. 完整实采，默认包括三轮隔离 fio。I/O 场景同时启用 Memory，并验证 Syscall 失败率告警与恢复：
 
    ```bash
    sudo python3 scripts/check_daemon.py

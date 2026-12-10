@@ -1,0 +1,1 @@
+/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_json_reporter_smoke.dir/link.d CMakeFiles/kylinrca_json_reporter_smoke.dir/tests/json_reporter_smoke.cpp.o -o kylinrca_json_reporter_smoke  libkylinrca_syscall_analysis.a

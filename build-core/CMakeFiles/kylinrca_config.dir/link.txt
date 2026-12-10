@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_config.a CMakeFiles/kylinrca_config.dir/src/config_manager.cpp.o
+/usr/bin/ranlib libkylinrca_config.a

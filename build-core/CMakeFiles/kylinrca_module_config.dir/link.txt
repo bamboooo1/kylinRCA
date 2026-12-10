@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_module_config.a CMakeFiles/kylinrca_module_config.dir/src/cpu/config.cpp.o CMakeFiles/kylinrca_module_config.dir/src/lock/config.cpp.o CMakeFiles/kylinrca_module_config.dir/src/io/config.cpp.o CMakeFiles/kylinrca_module_config.dir/src/memory/config.cpp.o CMakeFiles/kylinrca_module_config.dir/src/syscall/config.cpp.o
+/usr/bin/ranlib libkylinrca_module_config.a

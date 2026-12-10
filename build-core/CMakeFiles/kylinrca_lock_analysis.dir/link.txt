@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_lock_analysis.a CMakeFiles/kylinrca_lock_analysis.dir/src/lock/analyzer.cpp.o CMakeFiles/kylinrca_lock_analysis.dir/src/lock/report.cpp.o
+/usr/bin/ranlib libkylinrca_lock_analysis.a

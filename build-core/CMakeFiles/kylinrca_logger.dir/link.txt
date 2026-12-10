@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_logger.a CMakeFiles/kylinrca_logger.dir/src/logger.cpp.o
+/usr/bin/ranlib libkylinrca_logger.a

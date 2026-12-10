@@ -1,0 +1,1 @@
+/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/kylinrca_cpu_analyzer_smoke.dir/link.d CMakeFiles/kylinrca_cpu_analyzer_smoke.dir/tests/cpu_analyzer_smoke.cpp.o CMakeFiles/kylinrca_cpu_analyzer_smoke.dir/src/cpu/analyzer.cpp.o -o kylinrca_cpu_analyzer_smoke

@@ -1,6 +1,9 @@
-#include "cpu_config.h"
-#include "lock_config.h"
-#include "json_reporter.h"
+#include "cpu/analyzer.h"
+#include "cpu/collector.h"
+#include "cpu/config.h"
+#include "lock/analyzer.h"
+#include "lock/config.h"
+#include "cpu/report.h"
 #include <linux/futex.h>
 #include <iostream>
 #include <sstream>
@@ -52,7 +55,7 @@ int main(int argc, char** argv) {
         cpu.process_usage(usage); cpu_control.process_usage(usage);
         require(cpu.diagnosis().state == CpuDiagnosisState::HighUsage);
         require(cpu_control.diagnosis().state == CpuDiagnosisState::Normal);
-        const auto json = JsonReporter::report_cpu(cpu.diagnosis(), 0, 1, 0, &cpu.config());
+        const auto json = report_cpu(cpu.diagnosis(), 0, 1, 0, &cpu.config());
         require(json.find("\"high_usage_threshold_percent\":12.5") != std::string::npos);
         require(json.find("\"runqueue_delay_threshold_ns\":123000") != std::string::npos);
         usage.system_usage_percent = 4;
@@ -64,7 +67,7 @@ int main(int argc, char** argv) {
         // 配置阈值的小数精度不能在报告中被默认的六位有效数字截短。
         std::istringstream precise_text("high_usage_threshold_percent=80.123456789");
         CpuAnalyzer precise(CpuConfig::parse(precise_text).analyzer);
-        require(JsonReporter::report_cpu(precise.diagnosis(), 0, 1, 0, &precise.config())
+        require(report_cpu(precise.diagnosis(), 0, 1, 0, &precise.config())
                     .find("80.123456789") != std::string::npos);
 
         std::istringstream lock_text("minimum_wait_us=1\naverage_wait_threshold_us=2\n"

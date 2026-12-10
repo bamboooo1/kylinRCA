@@ -1,5 +1,5 @@
-#include "memory_analyzer.h"
-#include "proc_memory_sampler.h"
+#include "memory/analyzer.h"
+#include "memory/collector.h"
 
 #include <atomic>
 #include <cstdlib>

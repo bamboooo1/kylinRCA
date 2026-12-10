@@ -1,6 +1,5 @@
+#include "bpf_abi/io.h"
 #include "event.h"
-#include "io_probe_stats.h"
-#include "../bpf/include/io_request_state.h"
 #include <bpf/bpf.h>
 #include <bpf/btf.h>
 #include <bpf/libbpf.h>

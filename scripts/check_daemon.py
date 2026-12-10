@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""统一 daemon 实采验收入口：Socket、模块配置、四模块重叠 I/O 和开关模式。"""
+"""统一 daemon 实采验收入口：Socket、模块配置、五模块共存和开关模式。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -57,7 +57,7 @@ def check_protocol(socket_path):
 
 
 def read_documents(path):
-    """解析 daemon 标准输出中的连续 JSON 文档，保留跨行的 Syscall 总结；未完成文档抛异常。"""
+    """解析标准输出中的连续 JSON 文档；尚未写完的文档由调用方决定是否稍后重试。"""
     text = path.read_text()
     decoder = json.JSONDecoder()
     documents = []
@@ -67,6 +67,25 @@ def read_documents(path):
         documents.append(document)
         text = text[end:]
     return documents
+
+
+def read_daemon_reports(path):
+    """读取统一报告流，校验 stdout 只包含 daemon_report 并返回各批次的数据。"""
+    documents = read_documents(path)
+    require(all(row["type"] == "daemon_report" for row in documents), "unexpected daemon stdout record")
+    return [row["data"] for row in documents]
+
+
+def module_windows(reports, module):
+    """取模块首次发布的各个窗口，其他模块的 tick 可重复携带已完成窗口。"""
+    windows = {}
+    for frame in reports:
+        row = frame[module]
+        if module == "io" and row is not None:
+            row = row["report"]
+        if row is not None:
+            windows.setdefault((row["window_start_ns"], row["window_end_ns"]), row)
+    return list(windows.values())
 
 
 class QueryRecorder:
@@ -176,7 +195,7 @@ def module_config_case(output, build, module, active):
             daemon.send_signal(signal.SIGTERM)
             require(daemon.wait(timeout=10) == 0, "daemon failed on shutdown")
             require(not socket_path.exists(), "Socket path remains after shutdown")
-        rows = [r for r in read_documents(output / "reports.json") if r["type"] == module + "_summary"]
+        rows = module_windows(read_daemon_reports(output / "reports.json"), module)
         require(rows, "no module reports")
         require(all(r.get("thresholds") == expected for r in rows), "module thresholds differ from file")
         require(any(r["received_events"] > 0 for r in rows), "no real events")
@@ -495,13 +514,13 @@ def run_io_case(output, args):
         socket_path = output / "daemon.sock"
         # 公共配置只控制 daemon，I/O 专用规则通过独立模块文件传入。
         config.write_text(f"socket_path={socket_path}\n" + "window_ms=1000\nenable_syscall=true\nenable_cpu=true\n"
-                          "enable_lock=true\nenable_io=true\n")
+                          "enable_lock=true\nenable_io=true\nenable_memory=true\n")
         io_config = output / "io.conf"
         io_config.write_text(f"latency_threshold_us={args.threshold_us}\n"
                              f"min_samples={args.min_samples}\ndevice={device}\n")
         command = [str(args.build / "kylinrcad"), "--config", str(config),
                    "--io-config", str(io_config)]
-        # 可显式传入其他模块文件，验证四模块同时使用各自配置时仍能共存。
+        # 可显式传入其他模块文件，验证五模块同时使用各自配置时仍能共存。
         if args.cpu_config is not None:
             command.extend(["--cpu-config", str(args.cpu_config.resolve())])
         if args.lock_config is not None:
@@ -539,11 +558,11 @@ def run_io_case(output, args):
                         require(daemon.poll() is None, "daemon exited while waiting for fio activity")
                         require(fio_process.poll() is None, "fio ended before confirmed I/O activity")
                         try:
-                            current = read_documents(output / "reports.json")
+                            current = read_daemon_reports(output / "reports.json")
                         except json.JSONDecodeError:
                             # 正在写入的最后一份文档可能尚未完整，下次重读，不把部分文档当作报告。
                             current = []
-                        active = [r for r in current if r["type"] == "io_summary" and
+                        active = [r for r in module_windows(current, "io") if
                                   any(d["device"] == device and d["sample_count"] > 0 for d in r["devices"])]
                         if active:
                             metadata["io_activity_confirmed_window"] = {
@@ -560,9 +579,23 @@ def run_io_case(output, args):
                     workloads.append(lock)
                     metadata["cpu_workload_pid"] = cpu.pid
                     metadata["lock_workload_pid"] = lock.pid
-                    target = subprocess.Popen(["cat", "/proc/self/status"], stdout=subprocess.DEVNULL)
+                    # 对无效描述符执行真实 close，持续跨过公共窗口，便于用 PID 核对失败率告警。
+                    target = subprocess.Popen([sys.executable, "-c", """
+import os
+import time
+
+until = time.monotonic() + 3
+while time.monotonic() < until:
+    for _ in range(10):
+        try:
+            os.close(-1)
+        except OSError:
+            pass
+    time.sleep(0.01)
+"""], stdout=subprocess.DEVNULL)
+                    workloads.append(target)
                     metadata["syscall_pid"] = target.pid
-                    require(target.wait(timeout=5) == 0, "syscall workload failed")
+                    require(target.wait(timeout=8) == 0, "syscall workload failed")
                     require(fio_process.wait(timeout=30) == 0, "fio failed")
                     require(cpu.wait(timeout=15) == 0 and lock.wait(timeout=15) == 0, "overlap workload failed")
                 time.sleep(7)  # 停载后预留足够时间，覆盖三个恢复窗口和恢复后的空闲尾部。
@@ -571,6 +604,8 @@ def run_io_case(output, args):
                 require(latest["completed_windows"] > baseline["completed_windows"], "query stalled windows")
                 require(all(latest["processed_events"][module] > baseline["processed_events"][module]
                             for module in ("syscall", "cpu", "lock", "io")), "query stalled event processing")
+                require(latest["modules"]["memory"] and latest["memory"]["state"] == "ok",
+                        "Memory did not produce valid samples with the other modules")
             io_queries = [frame["response"]["data"]["io"] for frame in recorder.replies
                           if frame["command"] == "report"]
             require(any(state["report"] and any(d["device"] == device and d["sample_count"] > 0
@@ -579,15 +614,22 @@ def run_io_case(output, args):
                     "Socket did not expose I/O alert")
             require(io_queries[-1]["report"] and not io_queries[-1]["report"]["diagnoses"],
                     "Socket did not expose I/O recovery")
+            diagnoses = [frame["response"]["data"]["diagnoses"] for frame in recorder.replies
+                         if frame["command"] == "report"]
+            target_identity = {"kind": "process", "pid": metadata["syscall_pid"]}
+            require(any(d["type"] == "SYSCALL_ERROR_BURST" and d["target"] == target_identity
+                        for rows in diagnoses for d in rows), "Socket missing target Syscall alert")
+            require(not any(d["type"] == "SYSCALL_ERROR_BURST" and d["target"] == target_identity
+                            for d in diagnoses[-1]), "Socket did not expose Syscall recovery")
             metadata["socket_queries"] = len(recorder.replies)
             daemon.send_signal(signal.SIGINT if args.sigint else signal.SIGTERM)
             require(daemon.wait(timeout=10) == 0, "daemon shutdown failed")
             require(not socket_path.exists(), "Socket path remains after shutdown")
-        documents = read_documents(output / "reports.json")
-        rows = [r for r in documents if r["type"] == "io_summary"]
-        statuses = [r for r in documents if r["type"] == "io_status"]
-        require(len(statuses) == 1, "missing final I/O snapshot")
-        status = statuses[0]
+        documents = read_daemon_reports(output / "reports.json")
+        rows = module_windows(documents, "io")
+        require(documents and documents[-1]["final"] and not any(r["final"] for r in documents[:-1]),
+                "missing final daemon report")
+        status = documents[-1]["io"]
         stats = status["probe"]
         # 复用第三周的独立验收规则，重放状态机并核对指标、字节数与传输丢失。
         devices = [d for r in rows for d in r["devices"]]
@@ -601,17 +643,16 @@ def run_io_case(output, args):
         require(all(r["latency_threshold_ns"] == args.threshold_us * 1000 for r in rows),
                 "threshold config ignored")
         require(status["enabled"] and status["capacity_drops"] == 0, "invalid I/O status")
-        syscalls = [r for r in documents if r["type"] == "syscall_summary"]
-        cpus = [r for r in documents if r["type"] == "cpu_summary"]
-        locks = [r for r in documents if r["type"] == "lock_summary"]
-        require(syscalls and cpus and locks, "missing one of the other three pipelines")
+        syscall = documents[-1]["syscall"]["summary"]
+        cpus = module_windows(documents, "cpu")
+        locks = module_windows(documents, "lock")
+        require(syscall and cpus and locks, "missing one of the other three pipelines")
         # 先确认目标 PID 出现在输出中，再按实际报告字段核对目标进程、有效事件和窗口重叠。
-        require(str(metadata["syscall_pid"]) in json.dumps(syscalls), "target syscall PID missing")
         require(any(r.get("received_events", 0) > 0 for r in cpus), "no CPU events")
         require(any(p["pid"] == lock.pid and any(s["wait_count"] > 0 for s in p["locks"])
                     for r in locks for p in r["processes"]), "target Lock wait events missing")
         require(all(r["rejected_events"] == 0 for r in locks), "Lock ABI corruption")
-        require(any(p["pid"] == metadata["syscall_pid"] for r in syscalls for p in r["processes"]),
+        require(any(p["pid"] == metadata["syscall_pid"] for p in syscall["processes"]),
                 "target Syscall statistics missing")
         # 取确实有 I/O 样本的窗口，与 CPU 和目标锁进程所在窗口比较，避免仅检查四种输出“出现过”。
         overlap = [(i["window_start_ns"], i["window_end_ns"]) for i in rows if i["devices"]]
@@ -623,7 +664,7 @@ def run_io_case(output, args):
                            for start, end in overlap) for p in r["processes"]),
                 "Lock/I/O did not overlap")
         metadata.update(result)
-        metadata.update(modules=sorted({r["type"] for r in documents}),
+        metadata.update(modules=["cpu", "io", "lock", "memory", "syscall"],
                         cpu_windows=len(cpus), lock_windows=len(locks),
                         final_io_status=status, signal="SIGINT" if args.sigint else "SIGTERM")
     except BaseException as error:
@@ -696,17 +737,18 @@ def validate_modes(build, output):
                     process.send_signal(signal.SIGINT)
                     require(process.wait(timeout=10) == 0, name + " shutdown failed")
                     require(not socket_path.exists(), name + " Socket path remains")
-                    rows = read_documents(directory / "reports.json")
-                    status = next(r for r in rows if r["type"] == "io_status")
-                    require(status["enabled"] == switches[3], name + " wrong I/O state")
+                    rows = read_daemon_reports(directory / "reports.json")
+                    require(rows and rows[-1]["final"], name + " missing final report")
+                    status = rows[-1]["io"]
+                    require((status is not None) == switches[3], name + " wrong I/O state")
                     if switches[3]:
-                        require(all(r["latency_threshold_ns"] == 10000000 for r in rows
-                                    if r["type"] == "io_summary"), "product default changed")
-                        require(not any(r["type"] in ("cpu_summary", "lock_summary", "syscall_summary")
-                                        for r in rows), "disabled module emitted report")
+                        io_windows = module_windows(rows, "io")
+                        require(io_windows and all(r["latency_threshold_ns"] == 10000000 for r in io_windows),
+                                "product default changed")
+                        require(all(r[module] is None for r in rows for module in ("cpu", "lock", "syscall")),
+                                "disabled module emitted report")
                     else:
-                        require(not any(r["type"] in ("io_summary", "io_probe_stats") for r in rows)
-                                and status["report"] is None, "disabled I/O emitted data")
+                        require(all(r["io"] is None for r in rows), "disabled I/O emitted data")
             finally:
                 stop_monitor(process)
         results.append({"mode": name, "passed": True, "command": command})

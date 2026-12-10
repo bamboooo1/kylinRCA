@@ -1,12 +1,10 @@
-#include "cpu_runtime_sampler.h"
-#include "cpu_usage_sampler.h"
+#include "cpu/collector.h"
 #include "tracer_bpf_config.h"
-#include "cpu_bpf_config.h"
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 
-#include "cpu_analyzer.h"
-#include "cpu_probe_stats.h"
+#include "cpu/analyzer.h"
+#include "bpf_abi/cpu.h"
 #include "event.h"
 
 #include <cerrno>

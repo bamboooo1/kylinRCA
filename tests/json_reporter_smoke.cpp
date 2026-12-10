@@ -1,5 +1,5 @@
-#include "json_reporter.h"
-#include "syscall_analyzer.h"
+#include "syscall/report.h"
+#include "syscall/analyzer.h"
 
 #include <iostream>
 #include <string>
@@ -31,7 +31,7 @@ int main()
     analyzer.process(event2);
     analyzer.process(event3);
 
-    std::string json = JsonReporter::report_syscalls(analyzer);
+    std::string json = report_syscalls(analyzer);
 
     std::cout << json;
 

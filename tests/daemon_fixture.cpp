@@ -88,16 +88,77 @@ void check_queue()
     require(woke_without_message);
 }
 
-// 注入合成事件后运行真实分析线程，Socket 与 daemon 使用同一份分析和快照生成代码。
-// 普通用例在已结算的边界关闭队列；尾窗用例显式发送 final tick，不依赖真实系统时钟。
-DaemonSnapshot make_fixture_snapshot(const std::string& phase)
+// 连续注入五类达标数据，再按场景推进正常窗或丢失 CPU/I/O 采样，验证告警生命周期。
+void queue_unified_case(EventQueue& queue, const std::string& phase, const IoProbeHealth& health)
+{
+    using State = MemoryReadingState;
+    const uint64_t last_second = phase == "unified_recovered" ? 7 :
+        (phase == "unified_recovery" || phase == "unified_unavailable") ? 5 : 4;
+    for (uint64_t end = 2; end <= last_second; ++end) {
+        const bool load = end <= 4;
+        const uint64_t start_ns = (end - 1) * second_ns;
+        if (load) {
+            syscall_event call{};
+            call.header.pid = 500;
+            call.header.timestamp_ns = start_ns + 1;
+            call.syscall_id = SYS_close;
+            call.ret = -1;
+            for (int index = 0; index < 10; ++index) {
+                // 正常启动时可能有少量错误，这一轮构造恰好 80% 的失败率。
+                if (index == 8)
+                    call.ret = 0;
+                queue.push(call);
+            }
+            cpu_event delay{};
+            delay.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_CPU, sizeof(delay), start_ns + 1, 301, 302};
+            delay.kind = CPU_EVENT_RUNQUEUE_DELAY;
+            delay.runqueue_delay_ns = 20'000'000;
+            queue.push(delay);
+            for (uint32_t tid : {401, 402}) {
+                kylinrca_lock_event wait{};
+                wait.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_LOCK, sizeof(wait), start_ns + 1, 400, tid};
+                wait.lock_addr = 0x2000123456789abc;
+                wait.duration_ns = 60'000'000;
+                wait.futex_op = FUTEX_WAIT;
+                queue.push(wait);
+            }
+            queue.push(make_io_event(start_ns + 1));
+        }
+
+        const auto end_ns = end * second_ns;
+        const bool unavailable = phase == "unified_unavailable" && end == last_second;
+        AnalysisTick tick{};
+        tick.timestamp_ns = end_ns;
+        if (!unavailable) {
+            tick.io = health;
+            auto& cpu = tick.cpu.emplace();
+            cpu.window_start_ns = start_ns;
+            cpu.timestamp_ns = end_ns;
+            cpu.system_usage_percent = load ? 90 : 5;
+            cpu.has_runtime_snapshots = true;
+            cpu.scheduling_evidence_valid = phase != "unified_unknown";
+            if (phase != "unified_unknown") {
+                // 恢复期故意换成另一个进程，报告必须继续使用原来的责任线程。
+                const uint32_t pid = load ? 200 : 600;
+                cpu.processes = {{pid, "cpu", 90, {{pid + 1, "thread", 90, true, 900'000'000, second_ns, 50}}}};
+            }
+        }
+        tick.memory = MemorySample{end_ns, {State::valid, 10'000}, {State::valid, load ? 780U : 5000U},
+                                   {State::valid, 0}, {State::valid, 0}, {}};
+        queue.push(std::move(tick));
+    }
+}
+
+// 生成指定场景的快照和可选报告流，Socket 用例和 stdout 用例使用相同的真实 worker。
+DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* report_stream = nullptr)
 {
     DaemonAnalysisSettings settings;
     settings.io.latency_threshold_ns = 5;
     settings.io.min_samples = 1;
     settings.cpu.high_usage_threshold_percent = 80.5;
     const bool memory_phase = phase.rfind("memory_", 0) == 0;
-    settings.common.enable_memory = memory_phase;
+    const bool unified_phase = phase.rfind("unified_", 0) == 0;
+    settings.common.enable_memory = memory_phase || unified_phase;
     EventQueue queue;
     IoProbeHealth health;
     health.pending = 2;
@@ -107,7 +168,12 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase)
         settings.common.enable_lock = false;
         settings.common.enable_io = false;
     }
-    if (phase == "busy" || memory_phase) {
+    if (unified_phase) {
+        settings.syscall.min_samples = 10;
+        settings.cpu.alert_consecutive_samples = 2;
+        settings.cpu.recovery_consecutive_samples = 2;
+        queue_unified_case(queue, phase, health);
+    } else if (phase == "busy" || memory_phase) {
         syscall_event historical_call{};
         historical_call.header.pid = 9999;
         historical_call.syscall_id = SYS_write;
@@ -244,6 +310,8 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase)
     std::ostringstream reports;
     std::thread worker([&] { analyze_events(queue, settings, second_ns, snapshots, reports); });
     worker.join();
+    if (report_stream)
+        *report_stream = reports.str();
     return *snapshots.read();
 }
 
@@ -335,7 +403,7 @@ void check_io_windows()
 
 } // 测试辅助代码命名空间结束
 
-// --self-test 执行组件边界检查；传入 Socket 路径则提供可切换场景的真实分析/查询测试服务。
+// CTest 可运行组件检查或读取合成报告流；传入 Socket 路径时提供可切换场景的查询服务。
 int main(int argc, char** argv)
 {
     if (argc != 2)
@@ -346,8 +414,14 @@ int main(int argc, char** argv)
             check_io_windows();
             const auto tail = make_fixture_snapshot("io_tail");
             require(tail.io.report && !tail.io.report->window_complete);
-            require(tail.io.counters.received == 1 && tail.io.probe.pending == 2);
+            require(tail.io.counters.received == 1 && tail.io.probe && tail.io.probe->pending == 2);
             std::cout << "daemon 队列、窗口、尾窗和统一快照检查通过\n";
+            return 0;
+        }
+        if (std::string(argv[1]) == "--report-stream") {
+            std::string reports;
+            make_fixture_snapshot("io_tail", &reports);
+            std::cout << reports;
             return 0;
         }
         SnapshotStore snapshots(make_fixture_snapshot("initial"));

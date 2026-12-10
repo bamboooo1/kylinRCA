@@ -1,10 +1,10 @@
 #ifndef KYLINRCA_EVENT_QUEUE_H
 #define KYLINRCA_EVENT_QUEUE_H
 
-#include "cpu_analyzer.h"
+#include "cpu/collector.h"
 #include "event.h"
-#include "io_probe_reader.h"
-#include "memory_sample.h"
+#include "io/collector.h"
+#include "memory/collector.h"
 
 #include <condition_variable>
 #include <cstddef>
@@ -16,7 +16,7 @@
 // 主线程生成的定时消息：携带截止时间和可选采样，通知分析线程推进窗口；不属于内核事件。
 struct AnalysisTick {
     uint64_t timestamp_ns;
-    std::optional<CpuUsageObservation> cpu; //CpuUsageObservation 是这份数据的类型，里面有系统 CPU 使用率、各进程和线程的使用情况等。
+    std::optional<CpuUsageObservation> cpu; // 公共窗口到期时携带有效的 CPU 使用率和调度证据。
     std::optional<IoProbeHealth> io; // 最近读取的 I/O 内核健康计数，关闭模块时为空。
     bool final = false; // 退出前的最后一条定时消息，要求 Lock 和 I/O 结算尾窗。
     std::optional<MemorySample> memory = std::nullopt; // 没到 Memory 采样期限时为空；读数失败时仍携带样本状态。

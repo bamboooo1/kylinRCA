@@ -1,4 +1,4 @@
-#include "proc_cpu_sampler.h"
+#include "cpu/collector.h"
 
 #include <chrono>
 #include <iostream>

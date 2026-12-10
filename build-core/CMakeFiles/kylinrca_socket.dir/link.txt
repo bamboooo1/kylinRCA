@@ -1,0 +1,2 @@
+/usr/bin/ar qc libkylinrca_socket.a CMakeFiles/kylinrca_socket.dir/src/unix_socket_server.cpp.o
+/usr/bin/ranlib libkylinrca_socket.a

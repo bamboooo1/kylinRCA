@@ -16,7 +16,7 @@
   [#28](https://github.com/bamboooo1/kylinRCA/issues/28) 的四模块集成仍应分别保留验证记录。
 
 PDF 将统一 daemon 安排在 W4、统一 RCA Engine 安排在 W5，因此这里提供独立的
-`LockAnalyzer` 和 `JsonReporter::report_locks()`，复用现有采集入口运行分析。
+`LockAnalyzer` 和 `lock/report.h` 中声明的 `report_locks()`，复用现有采集入口运行分析。
 `kylinrca_lock_analysis` 静态库可供后续 daemon 直接链接。
 
 ## 数据链与解决思路
@@ -27,7 +27,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
     -> lock_probe_test.cpp：事件格式检查和原始输出
     -> LockAnalyzer::process()：校验、归窗、按 PID + lock_addr 聚合
     -> advance_window()：选择主要对象、触发或恢复诊断
-    -> JsonReporter::report_locks()：逐行 JSON
+    -> report_locks()：逐行 JSON
 ```
 
 实现分为四步：

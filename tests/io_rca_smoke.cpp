@@ -1,8 +1,7 @@
+#include "bpf_abi/io.h"
 #include "event.h"
-#include "io_analyzer.h"
-#include "json_reporter.h"
-#include "io_probe_stats.h"
-#include "../bpf/include/io_request_state.h"
+#include "io/analyzer.h"
+#include "io/report.h"
 #include <bpf/bpf.h>
 #include <bpf/btf.h>
 #include <bpf/libbpf.h>
@@ -59,7 +58,7 @@ static int receive(void *ctx, void *data, size_t size)
                   << " status=" << e.status << " pid=0 tid=0\n";
     // 事件处理可能跨过窗口，及时取走已结算报告；输出职责仍属于采集入口。
     for (const auto& report : c.analyzer.take_reports())
-        std::cout << JsonReporter::report_io(report) << std::endl;
+        std::cout << report_io(report) << std::endl;
     return 0;
 }
 
@@ -237,7 +236,7 @@ int main(int argc, char **argv)
             // 分析器管理固定窗口，主循环只负责通知时间并输出结算结果。
             consumer.analyzer.advance_window(cutoff);
             for (const auto& report : consumer.analyzer.take_reports())
-                std::cout << JsonReporter::report_io(report) << std::endl;
+                std::cout << report_io(report) << std::endl;
             if (err < 0 && err != -EINTR) {
                 std::cerr << "RingBuffer poll failed: " << err << "\n";
                 result = 1; break;
@@ -248,7 +247,7 @@ int main(int argc, char **argv)
     if (!links.empty()) {
         consumer.analyzer.flush(now_ns());
         for (const auto& report : consumer.analyzer.take_reports())
-            std::cout << JsonReporter::report_io(report) << std::endl;
+            std::cout << report_io(report) << std::endl;
     }
 
     if (!links.empty()) {
