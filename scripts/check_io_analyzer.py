@@ -67,6 +67,17 @@ def validate(rows, health, fio, device, threshold_us, min_samples):
                     state["abnormal"] = min(state["abnormal"] + 1, 3)
                     state["recovery"] = 0
                     state["active"] = state["active"] or state["abnormal"] == 3
+                    if state["active"]:
+                        missing = {k: row[k] for k in ("invalid_events", "late_events", "capacity_drops")}
+                        major, minor = map(int, key.split(":"))
+                        state["trigger"] = {
+                            "type": "IO_LATENCY",
+                            "target": {"kind": "device", "dev_major": major, "dev_minor": minor},
+                            "window": {"start_ns": row["window_start_ns"], "end_ns": row["window_end_ns"]},
+                            "confidence": "medium" if any(missing.values()) else "high",
+                            "evidence": {**missing, **{k: d[k] for k in (
+                                "sample_count", "p95_duration_ns", "p99_duration_ns")}},
+                        }
                 else:
                     state["abnormal"] = 0
                     if state["active"]:
@@ -74,18 +85,20 @@ def validate(rows, health, fio, device, threshold_us, min_samples):
                         state["active"] = state["recovery"] < 3
                 if not state["active"] and not state["abnormal"]:
                     del states[key]
-        expected = {key: {"device": key, "diagnosis": "IO_LATENCY",
-                          "abnormal_windows": state["abnormal"], "recovery_windows": state["recovery"]}
-                    for key, state in states.items() if state["active"]}
-        actual = {d["device"]: d for d in row["diagnoses"]}
-        require(actual == expected, "persistent diagnosis or recovery sequence differs")
+        expected = [
+            {**state["trigger"], "evidence": {**state["trigger"]["evidence"],
+                                             "abnormal_windows": state["abnormal"],
+                                             "recovery_windows": state["recovery"]}}
+            for state in states.values() if state["active"]
+        ]
+        require(len(row["diagnoses"]) == len(expected) and all(d in row["diagnoses"] for d in expected),
+                "persistent diagnosis or recovery sequence differs")
         for key, d in current.items():
-            state = states.get(key, {"active": False, "abnormal": 0, "recovery": 0})
+            state = states.get(key, {"active": False, "abnormal": 0})
             abnormal = d["sample_count"] >= min_samples and d["p95_duration_ns"] >= threshold_us * 1000
-            require(d["window_abnormal"] == abnormal
-                    and d["diagnosis"] == ("IO_LATENCY" if state["active"] else "NORMAL")
-                    and d["abnormal_windows"] == state["abnormal"]
-                    and d["recovery_windows"] == state["recovery"], "device state differs")
+            require(d["window_abnormal"] == abnormal and
+                    d.get("abnormal_windows") == (None if state["active"] else state["abnormal"]),
+                    "device state differs")
             if state["active"]:
                 alerts.append(d)
     require(alerts, "fio did not trigger confirmed IO_LATENCY")
@@ -193,7 +206,9 @@ def trial(output, args, environment):
             with (output / "fio.json").open("w") as out, (output / "fio.stderr").open("w") as err:
                 subprocess.run(fio_cmd, check=True, text=True, stdout=out, stderr=err, timeout=30)
             require(monitor.wait(timeout=20) == 0, "monitor failed")
-        result = validate([json.loads(line) for line in (output / "reports.jsonl").read_text().splitlines()],
+        frames = [json.loads(line) for line in (output / "reports.jsonl").read_text().splitlines()]
+        rows = [{**frame["io"], "diagnoses": frame["diagnoses"]} for frame in frames]
+        result = validate(rows,
                           (output / "probe.log").read_text(),
                           json.loads((output / "fio.json").read_text()),
                           device, args.threshold_us, args.min_samples)

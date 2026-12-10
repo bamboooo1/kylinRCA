@@ -57,19 +57,16 @@ with log_path.open("w") as log:
 samples = []
 counters = {}
 for line in log_path.read_text().splitlines():
-    if line.startswith("[CPU RCA]"):
-        samples.append(dict(token.split("=", 1) for token in line.split()[2:] if "=" in token))
+    if line.startswith('{"sample_ns":'):
+        samples.append(json.loads(line))
     elif line.startswith("[CPU PROBE]"):
         key, value = line.split()[2].split("=")
         counters[key] = int(value)
 
-def percent(value):
-    return float(value.rstrip("%"))
-
-hot = [s for s in samples if s.get("thread_comm") == "stress-ng-cpu"
-       and percent(s["thread_usage"]) >= (20 if args.oversubscribe else 80)]
-alerts = [s for s in samples if s["state"] != "NORMAL"]
-latency = ((int(alerts[0]["sample_ns"]) - load_started) / 1e9) if alerts else None
+hot = [s["hotspot"] for s in samples if s["hotspot"]["comm"] == "stress-ng-cpu"
+       and s["hotspot"]["usage_percent"] >= (20 if args.oversubscribe else 80)]
+alerts = [s for s in samples if s["diagnoses"]]
+latency = ((alerts[0]["sample_ns"] - load_started) / 1e9) if alerts else None
 errors = []
 usage_differences = []
 if code != 0 or load.returncode != 0:
@@ -81,25 +78,25 @@ for key in ("bad_runqueue_timestamp", "bad_oncpu_timestamp", "ringbuf_drop",
 if not workers or not hot:
     errors.append("没有获得负载 PID 或热点样本")
 for sample in hot:
-    if int(sample["culprit_pid"]) not in workers:
+    if sample["pid"] not in workers:
         errors.append("热点 PID 未匹配本轮真实 worker")
-    if sample["runtime_valid"] != "1" or int(sample["culprit_oncpu_ns"]) <= 0:
+    if not sample["runtime_valid"] or sample["runtime_ns"] <= 0:
         errors.append("高占用线程缺失有效 BPF 运行证据")
-    if int(sample["culprit_oncpu_ns"]) > int(sample["runtime_window_ns"]) + int(sample["runtime_uncertainty_ns"]):
+    if sample["runtime_ns"] > sample["runtime_window_ns"] + sample["runtime_uncertainty_ns"]:
         errors.append("运行时间超过窗口加读取不确定度")
-    if sample["runtime_valid"] == "1" and int(sample["runtime_window_ns"]) > 0:
-        bpf_percent = int(sample["culprit_oncpu_ns"]) / int(sample["runtime_window_ns"]) * 100
-        difference = abs(bpf_percent - percent(sample["thread_usage"]))
+    if sample["runtime_valid"] and sample["runtime_window_ns"] > 0:
+        bpf_percent = sample["runtime_ns"] / sample["runtime_window_ns"] * 100
+        difference = abs(bpf_percent - sample["usage_percent"])
         usage_differences.append(difference)
         # tick 量化、读取时刻及探针/中断开销允许小偏差，但不能仅因非零就判正确。
         if difference > 15:
             errors.append("BPF 与 proc 热点使用率相差超过15个百分点")
 if not alerts or latency is None or not 0 <= latency <= 10:
     errors.append("未在负载开始后 10 秒内告警")
-if not samples or any(s["state"] != "NORMAL" for s in samples[:3] + samples[-3:]):
+if not samples or any(s["diagnoses"] for s in samples[:3] + samples[-3:]):
     errors.append("空闲误报或负载停止后未恢复")
-ratios = [int(s["culprit_oncpu_ns"]) / int(s["runtime_window_ns"]) * 100 for s in hot
-          if s["runtime_valid"] == "1" and int(s["runtime_window_ns"]) > 0]
+ratios = [s["runtime_ns"] / s["runtime_window_ns"] * 100 for s in hot
+          if s["runtime_valid"] and s["runtime_window_ns"] > 0]
 report = dict(label=args.label, passed=not errors, errors=sorted(set(errors)),
               elapsed_seconds=round(time.monotonic()-start, 3), samples=len(samples),
               hot_samples=len(hot), worker_pids=sorted(workers),

@@ -33,13 +33,21 @@ std::string_view confidence_name(DiagnosisConfidence confidence)
     return "low";
 }
 
-// 对象标识和证据共用标量格式；保留整数精度，非有限值显式输出 null。
+// 对象标识和证据共用值格式。保留整数和 TID 列表，非有限数值输出 null。
 void write_value(std::ostream& output, const DiagnosisValue& value)
 {
     std::visit([&](const auto& item) {
         using Value = std::decay_t<decltype(item)>;
         if constexpr (std::is_same_v<Value, std::string>) {
             write_json_string(output, item);
+        } else if constexpr (std::is_same_v<Value, std::vector<uint32_t>>) {
+            output << '[';
+            for (std::size_t i = 0; i < item.size(); ++i) {
+                if (i)
+                    output << ',';
+                output << item[i];
+            }
+            output << ']';
         } else if constexpr (std::is_same_v<Value, double>) {
             if (std::isfinite(item))
                 output << item;
@@ -51,8 +59,15 @@ void write_value(std::ostream& output, const DiagnosisValue& value)
     }, value);
 }
 
-// 输出对象内部的有序字段；调用方先决定是否已经写入字段。
-void write_fields(std::ostream& output, const std::vector<DiagnosisField>& fields, bool has_fields)
+// 统一设置数值格式，避免两种报告对同一证据使用不同精度。
+void set_report_precision(std::ostream& output)
+{
+    output << std::boolalpha << std::setprecision(std::numeric_limits<double>::max_digits10);
+}
+
+} // 命名空间结束
+
+void write_fields_json(std::ostream& output, const std::vector<DiagnosisField>& fields, bool has_fields)
 {
     for (const auto& [name, value] : fields) {
         if (has_fields)
@@ -63,14 +78,6 @@ void write_fields(std::ostream& output, const std::vector<DiagnosisField>& field
         write_value(output, value);
     }
 }
-
-// 统一设置数值格式，避免两种报告对同一证据使用不同精度。
-void set_report_precision(std::ostream& output)
-{
-    output << std::boolalpha << std::setprecision(std::numeric_limits<double>::max_digits10);
-}
-
-} // 命名空间结束
 
 void write_json_string(std::ostream& output, std::string_view value)
 {
@@ -107,12 +114,12 @@ void write_diagnoses_json(std::ostream& output, const std::vector<Diagnosis>& di
         write_json_string(output, diagnosis.type);
         output << ",\"target\":{\"kind\":";
         write_json_string(output, target_name(diagnosis.target_kind));
-        write_fields(output, diagnosis.target_identity, true);
+        write_fields_json(output, diagnosis.target_identity, true);
         output << "},\"window\":{\"start_ns\":" << diagnosis.window_start_ns
                << ",\"end_ns\":" << diagnosis.window_end_ns << "},\"confidence\":";
         write_json_string(output, confidence_name(diagnosis.confidence));
         output << ",\"evidence\":{";
-        write_fields(output, diagnosis.evidence, false);
+        write_fields_json(output, diagnosis.evidence, false);
         output << "}}";
     }
     output << ']';

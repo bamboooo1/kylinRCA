@@ -7,7 +7,6 @@
 #include "memory/report.h"
 #include "syscall/report.h"
 
-#include <algorithm>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -30,7 +29,8 @@ const char* sampling_name(bool enabled, bool ready, bool unavailable = false)
 // 汇总窗口是否可用及部分证据的有效性，查询者可以区分空闲、等待和采样中断。
 std::string make_status_json(const kylinrca::AppConfig& settings,
                              const AnalysisProgress& progress, const CpuUsageObservation& cpu,
-                             const LockAnalyzer& lock, const IoSnapshot& io, const MemorySnapshot& memory)
+                             const LockAnalyzer& lock, const IoSnapshot& io, const MemorySnapshot& memory,
+                             const std::string& io_health)
 {
     std::ostringstream output;
     output << std::boolalpha
@@ -58,7 +58,7 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
         output << cpu.scheduling_evidence_valid;
     else
         output << "null";
-    output << ",\"memory\":";
+    output << ",\"io\":" << io_health << ",\"memory\":";
     write_memory_status(output, memory);
     output << '}';
     return output.str();
@@ -171,35 +171,44 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     write_memory_top(hotspots, memory, hotspot_limit);
     hotspots << '}';
 
+    std::ostringstream health;
+    write_io_health(health, io_state);
+    const auto io_health = health.str();
+
     std::ostringstream reports;
     reports << std::boolalpha << "{\"snapshot_id\":" << diagnosis_report.snapshot_id
             << ",\"updated_ns\":" << diagnosis_report.updated_ns << ",\"final\":" << diagnosis_report.final
             << ",\"syscall\":";
-    if (settings.enable_syscall)
+    if (settings.enable_syscall) {
         reports << "{\"since_ns\":" << progress.started_ns << ",\"until_ns\":"
-                << progress.updated_ns << ",\"summary\":"
-                << report_syscalls(syscall_totals) << '}';
-    else
+                << progress.updated_ns << ",\"processes\":";
+        write_syscall_stats(reports, syscall_totals);
+        reports << '}';
+    } else {
         reports << "null";
+    }
     reports << ",\"cpu\":";
     if (settings.enable_cpu && cpu_window.timestamp_ns)
-        reports << report_cpu(cpu_analysis.diagnosis(), cpu_window.window_start_ns,
-                              cpu_window.timestamp_ns, progress.cpu_events, &cpu_analysis.config());
+        write_cpu_stats(reports, cpu_window, cpu_analysis);
     else
         reports << "null";
     reports << ",\"lock\":";
     if (settings.enable_lock && lock_analysis.window_end_ns())
-        reports << report_locks(lock_analysis);
+        write_lock_stats(reports, lock_analysis);
     else
         reports << "null";
-    reports << ",\"io\":" << (io_state.enabled ? io_snapshot_json(io_state) : "null");
+    reports << ",\"io\":";
+    if (io_state.report)
+        write_io_stats(reports, *io_state.report);
+    else
+        reports << "null";
+    // 退出时 Socket 即将关闭，最终 NDJSON 留下同批累计计数供核对。
+    if (progress.final)
+        reports << ",\"io_health\":" << io_health;
     reports << ",\"diagnoses\":";
     write_diagnoses_json(reports, diagnosis_report.diagnoses);
     reports << '}';
 
-    auto report_json = reports.str();
-    // 模块明细可能含排版换行，统一报告作为 NDJSON 和 Socket 负载均需占一行。
-    report_json.erase(std::remove(report_json.begin(), report_json.end(), '\n'), report_json.end());
-    return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory),
-            hotspots.str(), std::move(report_json), std::move(diagnosis_report), io_state};
+    return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory, io_health),
+            hotspots.str(), reports.str(), std::move(diagnosis_report)};
 }

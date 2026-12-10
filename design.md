@@ -38,7 +38,7 @@ config/
 | `include/cpu/config.h`、`src/cpu/config.cpp` | daemon 参数解析通过 `CpuConfig::load()` 读取 `--cpu-config`，解析并校验使用率、排队延迟和连续确认次数，交给 worker 构造 `CpuAnalyzer`。公共 `window_ms` 决定采样节奏。目标布局将 `CpuAnalyzerConfig` 放在这一对文件的接口侧。 |
 | `include/cpu/collector.h`、`src/cpu/collector.cpp` | daemon 用 `configure_cpu_namespace()` 写探针配置，用 `CpuUsageSampler::start()` 建立基线，再调用 `sample()`。这一对文件收纳 `/proc` 解析、BPF runtime 读取和探针配置。头文件提供 `CpuUsageObservation` 和调用方依赖的接口，实现文件负责文件读取、Map 调用、差分与有效性校验。 |
 | `include/cpu/analyzer.h`、`src/cpu/analyzer.cpp` | worker 通过 `process()` 送入调度事件，通过 `process_usage()` 送入定时样本。分析器归窗、聚合、判断异常与恢复，并保存责任线程、受害线程和触发窗口。输出由 `diagnosis()`、`active_evidence()` 等接口供报告层读取。 |
-| `include/cpu/report.h`、`src/cpu/report.cpp` | 公共快照调用 `report_cpu()` 输出窗口明细，调用 `append_cpu_diagnoses()` 追加统一诊断。目标布局也将当前在 `daemon_snapshot.cpp` 内的 `write_cpu_top()` 归到 CPU 报告层，由快照传入确切窗口和公共条目上限。 |
+| `include/cpu/report.h`、`src/cpu/report.cpp` | 公共快照调用 `write_cpu_stats()` 输出窗口明细，调用 `append_cpu_diagnoses()` 追加统一诊断。`write_cpu_top()` 由快照传入确切窗口和公共条目上限。 |
 | `bpf/cpu.bpf.c` | Linux 调度跟踪点调用 BPF 程序。程序维护等待起点和累计 runtime，通过 RingBuffer 发出调度事件，通过 Map 提供累积读数和探针健康计数。 |
 | `include/bpf_abi/cpu.h` | 规划把当前 `include/cpu_runtime.h` 的 Map 值布局和 `include/cpu_probe_stats.h` 的计数器编号收进这一个 C 兼容头文件。BPF 程序和用户态采集代码从同一份声明读取定义。新增 CPU 专用 Map 结构也归这里。 |
 | `include/event.h` | 定义公共事件头、版本、类型和 `cpu_event` 等有效载荷。BPF 按同一结构写记录，用户态队列按类型、版本和长度验证后复制。 |
@@ -141,7 +141,7 @@ flowchart TD
 ## 4. 分析结果怎样变成 CLI 报告
 
 1. **分析器结算。** `CpuAnalyzer::process_usage()` 把本窗排队事件与使用率样本结合起来。daemon 正常采集时，高占用使用系统使用率阈值，排队压力还要求调度证据有效且本窗最大排队延迟达到阈值。两条规则各自连续计数。高占用用较低的恢复阈值确认恢复，排队压力随连续有效窗口未满足压力条件而恢复。责任进程和线程来自 CPU 使用率，排队最久的线程保留为受害者证据。分析器保存最近一次触发证据，恢复观察期间仍能指出原来的责任对象和窗口。
-2. **CPU 报告层转换。** `append_cpu_diagnoses()` 将当前告警转换为统一的 `Diagnosis`，填入 `type`、`target`、`window`、`confidence` 和 `evidence`。`report_cpu()` 提供模块明细，报告层根据分析结果输出字段。
+2. **CPU 报告层转换。** `append_cpu_diagnoses()` 将当前告警转换为统一的 `Diagnosis`，填入 `type`、`target`、`window`、`confidence` 和 `evidence`。`write_cpu_stats()` 提供模块明细，报告层根据分析结果输出字段。
 3. **公共层发布。** `src/daemon_analysis.cpp` 调用 `make_daemon_snapshot()` 汇总各模块结果，再通过 `SnapshotStore::publish()` 发布 `DaemonSnapshot`。报告 JSON 在发布前生成，Markdown 查询从快照内的同一份诊断生成文本。两种格式的渲染共用 `src/diagnosis_reporter.cpp`，同一 `snapshot_id` 对应同一批诊断。
 4. **Socket 和 CLI 查询。** `src/unix_socket_server.cpp` 按命令读取已发布的只读快照，`src/kylinrca_client.cpp` 负责发送请求和输出响应。`status` 查看模块和采样状态，`top` 查看热点线程，`report` 查看明细和当前告警。执行 `report --format markdown` 时，CLI 发送 `report-markdown` 并解码响应中的 Markdown 文本。
 
@@ -209,7 +209,7 @@ config/
 | `include/io/config.h`、`src/io/config.cpp` | `kylinrcad.cpp` 调用 `IoConfig::load()` 解析 `--io-config`。校验 `device` 和 `min_samples`，将 `latency_threshold_us` 从微秒转换成纳秒。将当前在 `analyzer.h` 中定义的 `IoAnalyzerConfig` 移到 `config.h`，由 `analyzer.h` 引入。主线程将设备条件交给采集器，worker 将分析规则和公共 `window_ms` 交给 `IoAnalyzer`。 |
 | `include/io/collector.h`、`src/io/collector.cpp` | daemon 启动时调用 `io_probe_compatible()` 和 `configure_io_probe()`，公共 tick 和退出时调用 `read_io_probe_health()`。采集器传出 `IoProbeHealth`，`event_queue.h` 用 `std::optional<IoProbeHealth>` 保存实际读数。 |
 | `include/io/analyzer.h`、`src/io/analyzer.cpp` | worker 通过 `process()` 提交每条完成事件，通过 `advance_window()` 或 `flush()` 结算窗口。`IoAnalyzer` 保存每设备的统计和连续状态，通过 `report()`、`counters()` 和 `take_reports()` 提供分析结果。 |
-| `include/io/report.h`、`src/io/report.cpp` | `make_io_snapshot()` 收集分析结果和探针健康读数。`report_io()`、`io_snapshot_json()` 和 `append_io_diagnoses()` 负责明细与统一诊断。将 `daemon_snapshot.cpp` 的 `write_io_top()` 移入该文件对，daemon 传入最新 `IoReport` 和公共条目上限。 |
+| `include/io/report.h`、`src/io/report.cpp` | `make_io_snapshot()` 收集分析结果和探针健康读数。`write_io_stats()`、`write_io_health()` 和 `append_io_diagnoses()` 分别负责窗口明细、累计健康和统一诊断。`write_io_top()` 接收最新 `IoReport` 和公共条目上限。 |
 | `include/bpf_abi/io.h` | 收纳 `include/io_probe_stats.h` 的设备配置结构 `kylinrca_io_config` 和 `IO_STAT_*`，以及 `bpf/include/io_request_state.h` 中的 `IO_LIFE_*`。保持 C 兼容、结构布局和枚举编号。`collector.h` 从这里取得数组长度和编号，移除对 BPF 状态头文件的跨目录引用。 |
 | `bpf/io.bpf.c`、`bpf/include/io_request_state.h` | BPF 源文件实现 issue、requeue、complete 和 free 四个入口。私有头保留 `io_request_start` 和 `io_state_*`，供探针和 `tests/io_lifecycle_smoke.cpp` 运行同一套请求状态逻辑。 |
 | `include/event.h` | 提供公共事件头和 64 字节的 `kylinrca_io_event`。BPF 写入，`EventQueue::push_record()` 按版本、类型和长度检查后复制，分析器读取事件中的设备号、字节数和时间。 |
@@ -305,7 +305,7 @@ config/
 | `include/lock/config.h`、`src/lock/config.cpp` | 主线程调用 `LockConfig::load()` 解析 `--lock-config`。将 `LockAnalyzerConfig` 从 `analyzer.h` 移到 `config.h`，由分析器引入。配置文件接受三个微秒阈值、最少等待线程数和恢复窗口数，解析时转换到纳秒并校验范围与阈值顺序。worker 从公共 `window_ms` 设置实际窗口长度。 |
 | `include/lock/collector.h`、`src/lock/collector.cpp` | daemon 和独立探针工具在对象加载后、挂载前调用 `configure_lock_probe()`。头文件声明入口并前置声明 `bpf_object`，实现文件负责读取命名空间、组装平台相关 futex 参数和调用 libbpf 写表。 |
 | `include/lock/analyzer.h`、`src/lock/analyzer.cpp` | worker 调用 `process()` 接收已经返回的等待，用 `advance_window()` 和 `flush()` 结算。`LockAnalyzer` 管理窗口、按进程和地址聚合，并向报告层提供 `stats()` 和 `diagnosis()`。 |
-| `include/lock/report.h`、`src/lock/report.cpp` | `report_locks()` 输出 Lock 明细，`append_lock_diagnoses()` 生成统一诊断。将 `daemon_snapshot.cpp` 里的 `write_lock_top()` 移到本模块，由公共快照传入分析器和条目上限。锁地址沿用十六进制字符串。 |
+| `include/lock/report.h`、`src/lock/report.cpp` | `write_lock_stats()` 输出 Lock 明细，`append_lock_diagnoses()` 生成统一诊断。`write_lock_top()` 由公共快照传入分析器和条目上限。锁地址沿用十六进制字符串。 |
 | `include/bpf_abi/lock.h` | 接收 `include/lock_probe.h` 的 `kylinrca_lock_config` 与 `LOCK_STAT_*`，保持 C 兼容、结构布局及编号。BPF 和采集器使用同一个配置结构，`tests/lock_probe_test.cpp` 直接引用计数器编号。 |
 | `bpf/lock.bpf.c` | 维护 `lock_call_start`、探针 Map 和跟踪入口。调用起点属于 BPF 临时状态，保留在这个 C 文件里。探针显式引用共享 ABI 和 `event.h`。 |
 | `include/event.h` | 继续定义 `kylinrca_lock_event` 及公共事件头。探针填入完成时刻、可见 PID/TID、地址、耗时、操作和返回值，队列校验版本、类型和长度后复制。 |
@@ -489,9 +489,9 @@ config/
 | `include/syscall/config.h`、`src/syscall/config.cpp` | 主线程调用 `SyscallConfig::load()` 解析 `--syscall-config`，校验正整数 `min_samples` 和 `(0, 100]` 的 `error_rate_threshold_percent`。将 `SyscallAnalyzerConfig` 从 `analyzer.h` 移到 `config.h`，`daemon_analysis.h` 直接引入配置头。分析器公开的 `error_burst()` 以引用接收规则，使用成员值的实现文件显式包含配置定义。 |
 | `include/syscall/collector.h`、`src/syscall/collector.cpp` | 将 `configure_syscall_namespace()` 移到实现文件。daemon、`src/bpf_loader.cpp` 和 `tests/syscall_pid_test.cpp` 都在加载后、挂载前调用。头文件只声明入口和 `bpf_object`，实现文件负责取得命名空间 inode、查找 Map 和写入配置。 |
 | `include/syscall/analyzer.h`、`src/syscall/analyzer.cpp` | worker 和独立 `bpf_loader` 调用 `process()`，按 `PID + syscall_id` 累加调用数、负返回值数、总耗时和最大耗时。worker 对结算窗口调用 `error_burst()`，对累计表调用 `cleanup_exited_processes()`。 |
-| `include/syscall/report.h`、`src/syscall/report.cpp` | `report_syscalls()` 输出累计明细，`make_syscall_diagnosis()` 把窗口判断转换为统一诊断。将 `daemon_snapshot.cpp` 中的 `write_syscall_top()` 移到报告层，daemon 传入窗口分析器和公共热点上限。调用名称继续使用现有的 `syscall_name()` 映射。 |
+| `include/syscall/report.h`、`src/syscall/report.cpp` | `write_syscall_stats()` 输出累计明细，`make_syscall_diagnosis()` 把窗口判断转换为统一诊断。将 `daemon_snapshot.cpp` 中的 `write_syscall_top()` 移到报告层，daemon 传入窗口分析器和公共热点上限。调用名称继续使用现有的 `syscall_name()` 映射。 |
 | `bpf/syscall.bpf.c`、`include/event.h` | BPF 源文件维护内部起点 `syscall_start` 和两处跟踪入口，`event.h` 提供通用事件头及 `syscall_event`。Syscall 的内核与用户态共享边界由这份事件协议和两个标量配置 Map 组成。 |
-| `src/bpf_loader.cpp` | 保留独立可执行入口及其原有加载、轮询和 SIGINT 退出流程。它使用公共 `RingBufferConsumer` 和 `EventQueue` 接收事件，通过模块接口生成 `syscall_summary`。 |
+| `src/bpf_loader.cpp` | 保留独立可执行入口及其原有加载、轮询和 SIGINT 退出流程。它使用公共 `RingBufferConsumer` 和 `EventQueue` 接收事件，通过模块接口输出 `{"processes":[…]}`。 |
 
 ### 10.2 从用户态配置到内核事件
 
@@ -517,7 +517,7 @@ flowchart LR
 
 - **累计和窗口。** `EventQueue::push_record()` 按版本、类型和长度校验后复制记录。worker 每收到一条 `syscall_event`，同时更新 `syscall_totals` 和 `syscall_window`。前者提供运行期累计明细，并定期清理已退出且超过 60 秒无事件的 PID。后者在公共 tick 结算，按 worker 在两个 tick 之间消费到的完成事件归窗。独立 Memory tick 发布快照时沿用最近结算的 Syscall 窗口。
 - **告警和恢复。** 每个 `PID + syscall_id` 在一个完整公共窗口内同时达到样本数和失败率阈值时参与候选，默认是 20 次和 80%。多个候选优先选失败次数最多的对象，同值依次比较 PID 和调用编号。`SYSCALL_ERROR_BURST` 使用本公共窗口的边界，有 PID 时目标为 `process`，置信度为 `medium`。下一完整窗口未达门槛或为空时撤下告警。
-- **查询。** `status` 用 `sampling.syscall` 显示 `disabled`、`waiting_for_sample` 或 `ok`，启用后的首个完整空窗也可查询。`top` 读取最近结算的热点，按累计耗时降序，同值按 PID、调用编号升序，最多由公共上限保留 10 项。`report.data.syscall.summary` 提供累计统计，当前告警写进 `data.diagnoses`，Markdown 读取同一批诊断。
+- **查询。** `status` 用 `sampling.syscall` 显示 `disabled`、`waiting_for_sample` 或 `ok`，启用后的首个完整空窗也可查询。`top` 读取最近结算的热点，按累计耗时降序，同值按 PID、调用编号升序，最多由公共上限保留 10 项。`report.data.syscall.processes` 提供累计统计，当前告警写进 `data.diagnoses`，Markdown 读取同一批诊断。
 - **退出。** daemon 停止 Socket 服务、解除探针挂载、排空 RingBuffer，再投递 final tick、关闭队列并等待 worker。退出前读到的事件进入累计统计，final tick 结算待处理窗口并沿用最近一次完整窗口的告警与公共窗口计数。报告命名、字段和独立 `bpf_loader` 的累计 JSON 都遵循现有契约。
 
 ### 10.4 迁移顺序和验收
@@ -549,3 +549,21 @@ sudo python3 scripts/check_daemon.py --build build --suite io --repeat 1
 ```
 
 统计窗口从公共配置的 `window_ms` 调整，最低样本数和失败率阈值从 `config/syscall.conf.example` 所示的模块配置调整，热点和诊断字段从 `src/syscall/report.cpp` 调整。
+
+## W5 报告生成精简
+
+| 命令 | 快照中的数据 |
+| --- | --- |
+| `status` | 运行信息、模块开关、累计消费计数、采样可用性、`data.io` 累计与探针健康、`data.memory` 读数 |
+| `top` | 各模块最近窗口的热点与指标，CPU 线程的 runtime 有效性随热点发布 |
+| `report` | `data.diagnoses` 保存五模块当前告警；CPU、Lock、I/O 输出窗口统计，Syscall 输出累计统计 |
+
+各模块的 `report.cpp` 读取 Analyzer 的结果。CPU、Lock、I/O 和 Memory 用 `append_*_diagnoses()`
+追加活动告警，Syscall 在公共窗口结算时由 `make_syscall_diagnosis()` 转换本窗结果。窗内统计与
+告警证据的时间可以不同，例如 I/O 当前没有设备样本时，仍处于恢复观察的告警保留原触发窗的 P95/P99。
+Lock 和 I/O 活动条目的 `evidence.recovery_windows` 表示本次快照观察到的恢复进度。
+
+`make_daemon_snapshot()` 把这些数据组装成同批快照。`write_diagnoses_json()` 和 `diagnosis_markdown()`
+从同一个 `DiagnosisReport` 读取对象、窗口、置信度和证据。退出时 Socket 已停止接待，最后一条
+NDJSON 的 `data.io_health` 保存与该批 status 同口径的 I/O 累计计数，便于验收核对。
+独立 CPU、Lock 和 I/O 工具沿用各自采集流程，共用模块的诊断转换和 JSON 渲染。

@@ -78,13 +78,15 @@ def read_daemon_reports(path):
 
 def module_windows(reports, module):
     """取模块首次发布的各个窗口，其他模块的 tick 可重复携带已完成窗口。"""
+    diagnosis_types = {"cpu": {"CPU_HIGH_USAGE", "CPU_RUNQUEUE_PRESSURE"},
+                       "lock": {"LOCK_CONTENTION"}, "io": {"IO_LATENCY"}}
     windows = {}
     for frame in reports:
         row = frame[module]
-        if module == "io" and row is not None:
-            row = row["report"]
         if row is not None:
-            windows.setdefault((row["window_start_ns"], row["window_end_ns"]), row)
+            diagnoses = [d for d in frame["diagnoses"] if d["type"] in diagnosis_types[module]]
+            windows.setdefault((row["window_start_ns"], row["window_end_ns"]),
+                               {**row, "diagnoses": diagnoses})
     return list(windows.values())
 
 
@@ -198,33 +200,35 @@ def module_config_case(output, build, module, active):
         rows = module_windows(read_daemon_reports(output / "reports.json"), module)
         require(rows, "no module reports")
         require(all(r.get("thresholds") == expected for r in rows), "module thresholds differ from file")
-        require(any(r["received_events"] > 0 for r in rows), "no real events")
+        require(any(frame["response"]["data"]["processed_events"][module] > 0
+                    for frame in recorder.replies if frame["command"] == "status"), "no real events")
         if module == "lock":
+            require(any(r["received_events"] > 0 for r in rows), "Lock analyzer received no events")
             require(any(p["pid"] == workload.pid and any(s["event_count"] > 0 for s in p["locks"])
                         for r in rows for p in r["processes"]), "target lock events missing")
             require(all(r["rejected_events"] == 0 for r in rows), "invalid lock event")
-        alert_rows = [r for r in rows if r["diagnosis"]["type"] == state]
+        alerts = [(row, d) for row in rows for d in row["diagnoses"] if d["type"] == state]
         if active:
             if module == "cpu":
-                require(alert_rows, "custom rules did not trigger expected alert")
-                require(any(r["diagnosis"]["system_usage_percent"] >= settings["high_usage_threshold_percent"]
-                            for r in alert_rows), "CPU diagnosis lacks usage evidence")
+                require(alerts, "custom rules did not trigger expected alert")
+                require(any(d["evidence"]["system_usage_percent"] >= settings["high_usage_threshold_percent"]
+                            for _, d in alerts), "CPU diagnosis lacks usage evidence")
             else:
                 # 其他进程可能在测试锁恢复后再次告警；按诊断的 PID 和窗口顺序核对本次负载。
-                alert_rows = [r for r in alert_rows if r["diagnosis"]["pid"] == workload.pid]
-                require(alert_rows, "target workload did not trigger Lock contention")
-                last_alert_end_ns = alert_rows[-1]["window_end_ns"]
+                alerts = [(r, d) for r, d in alerts if d["target"]["pid"] == workload.pid]
+                require(alerts, "target workload did not trigger Lock contention")
+                last_alert_end_ns = alerts[-1][0]["window_end_ns"]
                 recovered_window = next((r for r in rows if r["window_start_ns"] >= last_alert_end_ns
                                          and r["window_end_ns"] - r["window_start_ns"] == expected["window_ns"]
-                                         and r["diagnosis"]["type"] == "NORMAL"), None)
+                                         and not r["diagnoses"]), None)
                 require(recovered_window is not None, "Lock did not recover after the target workload alert")
                 result.update(target_alert_end_ns=last_alert_end_ns,
                               recovered_window_end_ns=recovered_window["window_end_ns"])
         else:
-            require(all(r["diagnosis"]["type"] == "NORMAL" for r in rows),
+            require(all(not r["diagnoses"] for r in rows),
                     "control rules unexpectedly produced alert")
-        result.update(passed=True, windows=len(rows), alert_windows=len(alert_rows),
-                      final_diagnosis=rows[-1]["diagnosis"]["type"])
+        result.update(passed=True, windows=len(rows), alert_windows=len(alerts),
+                      final_diagnoses=[d["type"] for d in rows[-1]["diagnoses"]])
     except BaseException as error:
         result["error"] = f"{type(error).__name__}: {error}"
         raise
@@ -336,7 +340,7 @@ def run_socket_case(build, run_directory):
                             cpu_runtime_seen |= entry["runtime_valid"] and entry["runtime_ns"] > 0
                 reports = replies["report"]["data"]
                 syscall_seen |= any(entry["pid"] == syscall_workload.pid
-                                    for entry in reports["syscall"]["summary"]["processes"])
+                                    for entry in reports["syscall"]["processes"])
                 if reports["lock"] is not None:
                     for process_stats in reports["lock"]["processes"]:
                         if process_stats["pid"] in {process.pid for process in lock_workloads}:
@@ -451,7 +455,7 @@ def run_pi_core_case(build, directory):
                 require(all(frame[m] is None for frame in (top, report) for m in ("lock", "io")),
                         "已禁用的模块返回了数据")
                 if report["syscall"] is not None:
-                    for process in report["syscall"]["summary"]["processes"]:
+                    for process in report["syscall"]["processes"]:
                         if process["pid"] == syscall_load.pid:
                             for entry in process["syscalls"]:
                                 if (entry["name"] == "write" and entry["count"] > 0
@@ -461,7 +465,7 @@ def run_pi_core_case(build, directory):
                     for entry in top["cpu"]["items"]:
                         if (entry["pid"] == entry["tid"] == cpu_load.pid and entry["usage_percent"] > 0
                                 and entry["runtime_valid"] and entry["runtime_ns"] > 0
-                                and report["cpu"]["received_events"] > 0):
+                                and status["processed_events"]["cpu"] > 0):
                             evidence["cpu"] = entry
                 if (len(evidence) == 2 and status["completed_windows"] > baseline["completed_windows"]
                         and all(status["processed_events"][m] > baseline["processed_events"][m]
@@ -606,16 +610,17 @@ while time.monotonic() < until:
                             for module in ("syscall", "cpu", "lock", "io")), "query stalled event processing")
                 require(latest["modules"]["memory"] and latest["memory"]["state"] == "ok",
                         "Memory did not produce valid samples with the other modules")
-            io_queries = [frame["response"]["data"]["io"] for frame in recorder.replies
-                          if frame["command"] == "report"]
-            require(any(state["report"] and any(d["device"] == device and d["sample_count"] > 0
-                        for d in state["report"]["devices"]) for state in io_queries), "Socket lost real I/O data")
-            require(any(state["report"] and state["report"]["diagnoses"] for state in io_queries),
-                    "Socket did not expose I/O alert")
-            require(io_queries[-1]["report"] and not io_queries[-1]["report"]["diagnoses"],
+            query_reports = [frame["response"]["data"] for frame in recorder.replies
+                             if frame["command"] == "report"]
+            require(any(frame["io"] and any(d["device"] == device and d["sample_count"] > 0
+                        for d in frame["io"]["devices"]) for frame in query_reports), "Socket lost real I/O data")
+            diagnoses = [frame["diagnoses"] for frame in query_reports]
+            major, minor = map(int, device.split(":"))
+            io_target = {"kind": "device", "dev_major": major, "dev_minor": minor}
+            require(any(d["type"] == "IO_LATENCY" and d["target"] == io_target
+                        for rows in diagnoses for d in rows), "Socket did not expose I/O alert")
+            require(query_reports[-1]["io"] and not any(d["type"] == "IO_LATENCY" for d in diagnoses[-1]),
                     "Socket did not expose I/O recovery")
-            diagnoses = [frame["response"]["data"]["diagnoses"] for frame in recorder.replies
-                         if frame["command"] == "report"]
             target_identity = {"kind": "process", "pid": metadata["syscall_pid"]}
             require(any(d["type"] == "SYSCALL_ERROR_BURST" and d["target"] == target_identity
                         for rows in diagnoses for d in rows), "Socket missing target Syscall alert")
@@ -629,10 +634,10 @@ while time.monotonic() < until:
         rows = module_windows(documents, "io")
         require(documents and documents[-1]["final"] and not any(r["final"] for r in documents[:-1]),
                 "missing final daemon report")
-        status = documents[-1]["io"]
+        status = documents[-1]["io_health"]
+        require(status is not None and status["capacity_drops"] == 0, "invalid I/O status")
         stats = status["probe"]
         # 复用第三周的独立验收规则，重放状态机并核对指标、字节数与传输丢失。
-        devices = [d for r in rows for d in r["devices"]]
         health = "\n".join(f"STAT {k}={v}" for k, v in stats.items() if isinstance(v, int))
         health += (f"\nSUMMARY received={status['received']} invalid={status['invalid']} "
                    f"reads={status['reads']} "
@@ -642,13 +647,15 @@ while time.monotonic() < until:
                           device, args.threshold_us, args.min_samples)
         require(all(r["latency_threshold_ns"] == args.threshold_us * 1000 for r in rows),
                 "threshold config ignored")
-        require(status["enabled"] and status["capacity_drops"] == 0, "invalid I/O status")
-        syscall = documents[-1]["syscall"]["summary"]
+        syscall = documents[-1]["syscall"]
         cpus = module_windows(documents, "cpu")
         locks = module_windows(documents, "lock")
         require(syscall and cpus and locks, "missing one of the other three pipelines")
         # 先确认目标 PID 出现在输出中，再按实际报告字段核对目标进程、有效事件和窗口重叠。
-        require(any(r.get("received_events", 0) > 0 for r in cpus), "no CPU events")
+        cpu_event_snapshots = {frame["response"]["data"]["snapshot_id"] for frame in recorder.replies
+                               if frame["command"] == "status"
+                               and frame["response"]["data"]["processed_events"]["cpu"] > 0}
+        require(cpu_event_snapshots, "no CPU events")
         require(any(p["pid"] == lock.pid and any(s["wait_count"] > 0 for s in p["locks"])
                     for r in locks for p in r["processes"]), "target Lock wait events missing")
         require(all(r["rejected_events"] == 0 for r in locks), "Lock ABI corruption")
@@ -656,9 +663,9 @@ while time.monotonic() < until:
                 "target Syscall statistics missing")
         # 取确实有 I/O 样本的窗口，与 CPU 和目标锁进程所在窗口比较，避免仅检查四种输出“出现过”。
         overlap = [(i["window_start_ns"], i["window_end_ns"]) for i in rows if i["devices"]]
-        require(any(r["received_events"] > 0 and any(
-                    r["window_start_ns"] < end and r["window_end_ns"] > start
-                    for start, end in overlap) for r in cpus), "CPU/I/O did not overlap")
+        require(any(frame["snapshot_id"] in cpu_event_snapshots and frame["cpu"] and any(
+                    frame["cpu"]["window_start_ns"] < end and frame["cpu"]["window_end_ns"] > start
+                    for start, end in overlap) for frame in documents), "CPU/I/O did not overlap")
         require(any(p["pid"] == lock.pid for r in locks
                     if any(r["window_start_ns"] < end and r["window_end_ns"] > start
                            for start, end in overlap) for p in r["processes"]),

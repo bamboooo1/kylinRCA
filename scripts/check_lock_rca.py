@@ -70,9 +70,10 @@ def parse_probe(lines):
             events.append(fields(line))
         elif line.startswith("{"):
             report = json.loads(line)
-            if not isinstance(report, dict) or report.get("type") != "lock_summary":
+            if (not isinstance(report, dict) or not isinstance(report.get("lock"), dict)
+                    or not isinstance(report.get("diagnoses"), list)):
                 raise ValueError("Unexpected JSON report type")
-            reports.append(report)
+            reports.append({**report["lock"], "diagnoses": report["diagnoses"]})
         elif line.startswith("[LOCK PROBE]") and "ready" not in line:
             counters.update({key: int(value) for key, value in fields(line).items()})
     return events, reports, counters
@@ -98,7 +99,7 @@ def report_stats(report, pid):
 def evaluate_reports(scenario, ready, workers, events, reports):
     """逐窗口核对统计、主要对象和恢复状态。"""
     if not reports:
-        raise ValueError("No lock_summary JSON; check --analyze and probe logs")
+        raise ValueError("No Lock window JSON; check --analyze and probe logs")
     pid = int(ready["pid"])
     base = int(ready["mutex_addr"], 0)
     size = int(ready["mutex_size"])
@@ -161,17 +162,14 @@ def evaluate_reports(scenario, ready, workers, events, reports):
                 active = None
                 recovered = True
 
-        diagnosis = report["diagnosis"]
-        expected_diagnosis = dict(
-            type="LOCK_CONTENTION" if active else "NORMAL",
-            pid=pid if active else 0,
-            lock_addr=hex(active["address"]) if active else "0x0",
-            evidence_window_start_ns=active["start"] if active else 0,
-            evidence_window_end_ns=active["end"] if active else 0,
-            recovery_windows=normal_windows if active else 0,
-            **(active["stats"] if active else empty_stats()),
-        )
-        if any(diagnosis[key] != value for key, value in expected_diagnosis.items()):
+        expected_diagnoses = [{
+            "type": "LOCK_CONTENTION",
+            "target": {"kind": "lock", "pid": pid, "lock_addr": hex(active["address"])},
+            "window": {"start_ns": active["start"], "end_ns": active["end"]},
+            "confidence": "high",
+            "evidence": {**active["stats"], "recovery_windows": normal_windows},
+        }] if active else []
+        if report["diagnoses"] != expected_diagnoses:
             errors.append(f"window {index}: diagnosis or recovery evidence was incorrect")
 
     if received != len(events):
@@ -181,8 +179,8 @@ def evaluate_reports(scenario, ready, workers, events, reports):
     if scenario == "uncontended" and alerts:
         errors.append("uncontended scenario triggered an alert")
     # 两种场景都需要保留负载结束后的正常空窗口。
-    if len(reports) < 3 or reports[-1]["processes"] or reports[-1]["diagnosis"]["type"] != "NORMAL":
-        errors.append("missing idle NORMAL report after the workload")
+    if len(reports) < 3 or reports[-1]["processes"] or reports[-1]["diagnoses"]:
+        errors.append("missing idle report without diagnoses after the workload")
     return dict(errors=errors, window_count=len(reports), alert_windows=alerts,
                 recovery_observed=recovered, thresholds=THRESHOLDS.copy())
 

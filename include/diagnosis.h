@@ -10,7 +10,7 @@
 enum class DiagnosisConfidence { low, medium, high };
 enum class DiagnosisTargetKind { unknown, system, process, thread, device, lock };
 
-using DiagnosisValue = std::variant<uint64_t, int64_t, double, bool, std::string>;
+using DiagnosisValue = std::variant<uint64_t, int64_t, double, bool, std::string, std::vector<uint32_t>>;
 
 struct DiagnosisField {
     std::string_view name;

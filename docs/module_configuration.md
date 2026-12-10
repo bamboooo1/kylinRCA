@@ -38,7 +38,7 @@ sudo ./build/w4-module-config/kylinrcad --config config/kylinrca.conf.example --
 也要确保它与仍使用默认值的恢复阈值关系合法。
 CpuAnalyzer 的既有诊断算法不变；外部配置先严格校验，避免依赖构造函数的旧有修正逻辑。
 
-daemon 的 cpu_summary 增加 thresholds，记录分析器实际采用的五项参数；
+`report.data.cpu` 中的 `thresholds` 记录分析器实际采用的五项参数；
 排队延迟在报告中使用纳秒。小数阈值保留可回读精度，便于核对生效情况。
 
 ## Lock 参数
@@ -53,7 +53,7 @@ daemon 的 cpu_summary 增加 thresholds，记录分析器实际采用的五项�
 
 要求 minimum_wait_us <= average_wait_threshold_us <= max_wait_threshold_us。
 三个时间值读取后转换为纳秒；Lock 原有诊断和聚合口径不变。
-lock_summary 已包含 thresholds，能够直接核对实际配置。
+`report.data.lock` 包含 `thresholds`，能够直接核对实际配置。
 
 ## 公共窗口和 I/O
 

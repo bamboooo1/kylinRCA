@@ -1,35 +1,32 @@
 #include "io/report.h"
 
 #include <algorithm>
-#include <sstream>
+#include <ostream>
 #include <tuple>
 
 namespace {
 
-// 构造 I/O 明细时序列化已采集的探针计数，保留事件丢失和请求生命周期字段。
-std::string io_probe_health_json(const IoProbeHealth& h)
+// status 输出采集健康时写入探针计数，保留事件丢失和请求生命周期字段。
+void write_io_probe_health(std::ostream& out, const IoProbeHealth& h)
 {
     const char* names[] = {"issue", "complete", "partial", "requeue", "unmatched",
         "map_update_fail", "map_delete_fail", "ringbuf_drop", "bad_timestamp",
         "read_fail", "emitted", "reissue"};
     const char* life[] = {"requeued_completed", "completed_requeues", "max_requeues",
         "unexpected_reissue", "release_cleanup"};
-    std::ostringstream out;
-    out << "{\"type\":\"io_probe_stats\",\"pending\":" << h.pending;
+    out << "{\"pending\":" << h.pending;
     for (std::size_t i = 0; i < h.stats.size(); ++i)
         out << ",\"" << names[i] << "\":" << h.stats[i];
     for (std::size_t i = 0; i < h.lifecycle.size(); ++i)
         out << ",\"" << life[i] << "\":" << h.lifecycle[i];
     out << '}';
-    return out.str();
 }
 
 } // 命名空间结束
 
-std::string report_io(const IoReport& r)
+void write_io_stats(std::ostream& o, const IoReport& r)
 {
-    std::ostringstream o;
-    o << "{\"type\":\"io_summary\",\"window_start_ns\":" << r.window_start_ns
+    o << "{\"window_start_ns\":" << r.window_start_ns
       << ",\"window_end_ns\":" << r.window_end_ns
       << ",\"latency_threshold_ns\":" << r.latency_threshold_ns
       << ",\"min_samples\":" << r.min_samples
@@ -51,25 +48,16 @@ std::string report_io(const IoReport& r)
           << ",\"avg_duration_ns\":" << s.avg_duration_ns
           << ",\"p95_duration_ns\":" << s.p95_duration_ns
           << ",\"p99_duration_ns\":" << s.p99_duration_ns
-          << ",\"window_abnormal\":" << (s.window_abnormal ? "true" : "false")
-          << ",\"abnormal_windows\":" << s.abnormal_windows
-          << ",\"recovery_windows\":" << s.recovery_windows
-          << ",\"diagnosis\":\"" << (s.io_latency ? "IO_LATENCY" : "NORMAL") << "\"}";
-    }
-    o << "],\"diagnoses\":[";
-    first = true;
-    for (const auto& d : r.diagnoses) {
-        if (!first) o << ',';
-        first = false;
-        o << "{\"device\":\"" << d.major << ':' << d.minor
-          << "\",\"diagnosis\":\"IO_LATENCY\",\"abnormal_windows\":" << d.abnormal_windows
-          << ",\"recovery_windows\":" << d.recovery_windows << '}';
+          << ",\"window_abnormal\":" << (s.window_abnormal ? "true" : "false");
+        // 待确认的次数随设备统计输出，告警确认后的次数随 Diagnosis 输出，空窗也能看到恢复进度。
+        if (!s.io_latency)
+            o << ",\"abnormal_windows\":" << s.abnormal_windows;
+        o << '}';
     }
     o << "]}";
-    return o.str();
 }
 
-// 为每个持续告警的设备写入原始触发证据；空窗中的恢复计数和探针健康仍通过 I/O 明细查询。
+// 为每个持续告警的设备写入原始触发证据；恢复进度随持续告警发布，分位数仍取原证据窗。
 void append_io_diagnoses(std::vector<Diagnosis>& diagnoses, const IoReport& report)
 {
     for (const auto& result : report.diagnoses) {
@@ -82,7 +70,9 @@ void append_io_diagnoses(std::vector<Diagnosis>& diagnoses, const IoReport& repo
                              {{"sample_count", evidence.sample_count}, {"p95_duration_ns", evidence.p95_duration_ns},
                               {"p99_duration_ns", evidence.p99_duration_ns},
                               {"invalid_events", evidence.invalid_events}, {"late_events", evidence.late_events},
-                              {"capacity_drops", evidence.capacity_drops}}});
+                              {"capacity_drops", evidence.capacity_drops},
+                              {"abnormal_windows", uint64_t{result.abnormal_windows}},
+                              {"recovery_windows", uint64_t{result.recovery_windows}}}});
     }
 }
 
@@ -99,17 +89,21 @@ IoSnapshot make_io_snapshot(bool enabled, const IoAnalyzer& analysis,
     return state;
 }
 
-std::string io_snapshot_json(const IoSnapshot& snapshot)
+void write_io_health(std::ostream& out, const IoSnapshot& snapshot)
 {
-    std::ostringstream out;
-    out << "{\"type\":\"io_status\",\"enabled\":" << (snapshot.enabled ? "true" : "false")
-        << ",\"received\":" << snapshot.counters.received << ",\"invalid\":" << snapshot.counters.invalid
+    if (!snapshot.enabled) {
+        out << "null";
+        return;
+    }
+    out << "{\"received\":" << snapshot.counters.received << ",\"invalid\":" << snapshot.counters.invalid
         << ",\"late_events\":" << snapshot.counters.late << ",\"capacity_drops\":" << snapshot.counters.capacity_drops
         << ",\"reads\":" << snapshot.counters.reads << ",\"writes\":" << snapshot.counters.writes
-        << ",\"bytes\":" << snapshot.counters.bytes
-        << ",\"probe\":" << (snapshot.probe ? io_probe_health_json(*snapshot.probe) : "null")
-        << ",\"report\":" << (snapshot.report ? report_io(*snapshot.report) : "null") << '}';
-    return out.str();
+        << ",\"bytes\":" << snapshot.counters.bytes << ",\"probe\":";
+    if (snapshot.probe)
+        write_io_probe_health(out, *snapshot.probe);
+    else
+        out << "null";
+    out << '}';
 }
 
 void write_io_top(std::ostream& output, const IoReport& report, std::size_t limit)

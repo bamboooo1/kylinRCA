@@ -328,10 +328,11 @@ void check_io_windows()
     const auto collect = [&] {
         const auto finished_reports = io_analysis.take_reports();
         collected_reports.insert(collected_reports.end(), finished_reports.begin(), finished_reports.end());
-        DaemonSnapshot frame;
-        frame.io = make_io_snapshot(true, io_analysis, IoProbeHealth{});
-        frame.report_json = io_snapshot_json(frame.io);
-        snapshots.publish(std::move(frame));
+        snapshots.publish(make_daemon_snapshot(kylinrca::AppConfig{}, AnalysisProgress{},
+                                               SyscallAnalyzer{}, SyscallAnalyzer{}, CpuUsageObservation{},
+                                               CpuAnalyzer{}, LockAnalyzer{},
+                                               make_io_snapshot(true, io_analysis, IoProbeHealth{}),
+                                               MemorySnapshot{}, std::nullopt));
     };
     EventQueue queue;
     auto completion = make_io_event(200);
@@ -370,17 +371,21 @@ void check_io_windows()
     require(!io_analysis.flush(760));
     require(io_analysis.take_reports().empty());
     auto captured_snapshot = snapshots.read();
-    require(captured_snapshot->io.counters.bytes == 5 * 4096 && captured_snapshot->io.counters.writes == 5);
-
-    require(captured_snapshot->io.enabled && captured_snapshot->io.counters.received == 5 && captured_snapshot->io.counters.late == 1 && captured_snapshot->io.counters.invalid == 1);
-    require(captured_snapshot->io.report && !captured_snapshot->io.report->window_complete);
-    require(captured_snapshot->io.report->devices[0].abnormal_windows == 0);
-    require(captured_snapshot->io.report->invalid_events == 1 && captured_snapshot->io.report->devices[0].bytes == 4096);
+    const auto& counters = io_analysis.counters();
+    require(counters.bytes == 5 * 4096 && counters.writes == 5);
+    require(counters.received == 5 && counters.late == 1 && counters.invalid == 1);
+    const auto& tail = io_analysis.report();
+    require(tail && !tail->window_complete);
+    require(tail->devices[0].abnormal_windows == 0);
+    require(tail->invalid_events == 1 && tail->devices[0].bytes == 4096);
+    const auto captured_json = captured_snapshot->report_json;
+    require(captured_json.find("\"window_end_ns\":760") != std::string::npos);
+    require(captured_json.find("\"bytes\":4096") != std::string::npos);
     // 同时重复发布和读取快照，确认读到的报告始终完整，并且读写互斥正常。
     std::atomic<bool> done{false};
     std::thread reader([&] { while (!done.load()) {
         const auto observed_snapshot = snapshots.read();
-        if (!observed_snapshot->io.report || observed_snapshot->io.report->window_end_ns != 760) std::abort();
+        if (observed_snapshot->report_json != captured_json) std::abort();
     }});
     for (int i=0; i<1000; ++i) collect();
     done = true; reader.join();
@@ -392,7 +397,9 @@ void check_io_windows()
     require(!queue.push_record(&completion, sizeof(completion)));
     completion = make_io_event(800);
     require(!queue.push_record(&completion, sizeof(completion)-1));
-    require(captured_snapshot->io.report->devices[0].bytes == 4096); // 已经读出的快照持有独立报告，不受后续发布影响。
+    io_analysis.flush(780);
+    collect();
+    require(snapshots.read()->report_json != captured_json && captured_snapshot->report_json == captured_json);
     IoAnalyzerConfig invalid_window;
     invalid_window.window_ns = 0;
     bool rejected = false;
@@ -413,8 +420,9 @@ int main(int argc, char** argv)
             check_queue();
             check_io_windows();
             const auto tail = make_fixture_snapshot("io_tail");
-            require(tail.io.report && !tail.io.report->window_complete);
-            require(tail.io.counters.received == 1 && tail.io.probe && tail.io.probe->pending == 2);
+            require(tail.report_json.find("\"window_complete\":false") != std::string::npos);
+            require(tail.status_json.find("\"io\":{\"received\":1,") != std::string::npos);
+            require(tail.status_json.find("\"probe\":{\"pending\":2,") != std::string::npos);
             std::cout << "daemon 队列、窗口、尾窗和统一快照检查通过\n";
             return 0;
         }

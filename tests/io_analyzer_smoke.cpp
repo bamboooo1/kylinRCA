@@ -1,5 +1,6 @@
 #include "io/analyzer.h"
 #include "io/report.h"
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -52,7 +53,10 @@ int main() {
     check(s.count==100 && s.bytes==409600 && s.writes==100);
     check(s.avg_duration_ns==50 && s.p95_duration_ns==95 && s.p99_duration_ns==99 && s.io_latency);
     check(r.devices[1].errors==1 && !r.devices[1].io_latency);
-    check(report_io(r).find("IO_LATENCY")!=std::string::npos);
+    std::vector<Diagnosis> diagnoses;
+    append_io_diagnoses(diagnoses, r);
+    check(diagnoses.size() == 1 && diagnoses[0].type == "IO_LATENCY");
+    check(diagnoses[0].confidence == DiagnosisConfidence::medium);
     check(a.finish_window(4000).devices.empty());
     check(a.finish_window(5000).devices.empty());
     check(!a.process(event(4000,1)));
@@ -83,8 +87,16 @@ int main() {
     check(stable.finish_window(6000).diagnoses[0].recovery_windows == 2);
     auto recovered = stable.finish_window(7000);
     check(recovered.diagnoses.empty() && recovered.devices.empty());
-    check(report_io(recovery1).find("\"recovery_windows\":1") != std::string::npos);
-    check(report_io(recovered).find("\"diagnoses\":[]") != std::string::npos);
+    diagnoses.clear();
+    append_io_diagnoses(diagnoses, recovery1);
+    check(diagnoses.size() == 1);
+    const auto& evidence = diagnoses[0].evidence;
+    check(std::any_of(evidence.begin(), evidence.end(), [](const auto& field) {
+        return field.name == "recovery_windows" && field.value == DiagnosisValue{uint64_t{1}};
+    }));
+    diagnoses.clear();
+    append_io_diagnoses(diagnoses, recovered);
+    check(diagnoses.empty());
 
     // 交替异常不能累积；两个设备的异常序列独立。
     IoAnalyzer separate(1000, {10, 1});

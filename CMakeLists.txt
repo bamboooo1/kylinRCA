@@ -92,6 +92,11 @@ target_include_directories(kylinrca_syscall_collector PUBLIC ${CMAKE_CURRENT_SOU
 target_link_libraries(kylinrca_syscall_collector PRIVATE PkgConfig::LIBBPF)
 target_compile_options(kylinrca_syscall_collector PRIVATE -Wall -Wextra -Werror)
 
+# daemon 和独立验收工具使用同一份诊断渲染实现。
+add_library(kylinrca_diagnosis_reporter STATIC src/diagnosis_reporter.cpp)
+target_include_directories(kylinrca_diagnosis_reporter PUBLIC include)
+target_compile_options(kylinrca_diagnosis_reporter PRIVATE -Wall -Wextra -Werror)
+
 # 实采入口与合成事件测试复用 Syscall 统计和报告实现。
 add_library(kylinrca_syscall_analysis STATIC src/syscall/analyzer.cpp src/syscall/report.cpp)
 target_include_directories(kylinrca_syscall_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -204,6 +209,7 @@ add_executable(
     kylinrca_cpu_rca_smoke
     tests/cpu_rca_smoke.cpp
     src/cpu/analyzer.cpp
+    src/cpu/report.cpp
 )
 
 target_include_directories(
@@ -215,7 +221,7 @@ target_include_directories(
 target_link_libraries(
     kylinrca_cpu_rca_smoke
     PRIVATE
-    kylinrca_cpu_collector
+    kylinrca_cpu_collector kylinrca_diagnosis_reporter
     PkgConfig::LIBBPF
 )
 
@@ -290,6 +296,7 @@ add_library(kylinrca_lock_analysis STATIC
     src/lock/analyzer.cpp
     src/lock/report.cpp)
 target_include_directories(kylinrca_lock_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(kylinrca_lock_analysis PUBLIC kylinrca_diagnosis_reporter)
 target_compile_options(kylinrca_lock_analysis PRIVATE -Wall -Wextra -Werror)
 
 add_executable(kylinrca_lock_probe_smoke ${OPTIONAL_PROBE_EXCLUDE} tests/lock_probe_test.cpp)
@@ -371,7 +378,7 @@ add_library(kylinrca_io_analysis src/io/analyzer.cpp src/io/report.cpp)
 target_include_directories(kylinrca_io_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(kylinrca_io_analysis PRIVATE -Wall -Wextra -Werror)
 add_executable(kylinrca_io_rca_smoke ${OPTIONAL_PROBE_EXCLUDE} tests/io_rca_smoke.cpp)
-target_link_libraries(kylinrca_io_rca_smoke PRIVATE kylinrca_io_analysis PkgConfig::LIBBPF)
+target_link_libraries(kylinrca_io_rca_smoke PRIVATE kylinrca_io_analysis kylinrca_diagnosis_reporter PkgConfig::LIBBPF)
 target_compile_options(kylinrca_io_rca_smoke PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(kylinrca_io_rca_smoke PRIVATE KYLINRCA_IO_BPF_OBJECT="${IO_BPF_OBJECT}")
 add_dependencies(kylinrca_io_rca_smoke io_bpf)
@@ -429,12 +436,13 @@ target_compile_options(kylinrca_memory_collector PRIVATE -Wall -Wextra -Werror)
 
 # 真实 daemon 与合成事件测试复用同一事件队列、分析循环和快照生成逻辑。
 add_library(kylinrca_daemon_analysis STATIC
-    src/daemon_analysis.cpp src/daemon_snapshot.cpp src/diagnosis_reporter.cpp src/event_queue.cpp
+    src/daemon_analysis.cpp src/daemon_snapshot.cpp src/event_queue.cpp
     src/cpu/analyzer.cpp src/cpu/report.cpp
     src/memory/analyzer.cpp src/memory/report.cpp)
 target_include_directories(kylinrca_daemon_analysis PUBLIC include)
 target_link_libraries(kylinrca_daemon_analysis PUBLIC
-    Threads::Threads kylinrca_syscall_analysis kylinrca_lock_analysis kylinrca_io_analysis)
+    Threads::Threads kylinrca_syscall_analysis kylinrca_lock_analysis kylinrca_io_analysis
+    kylinrca_diagnosis_reporter)
 target_compile_options(kylinrca_daemon_analysis PRIVATE -Wall -Wextra -Werror)
 
 add_library(kylinrca_socket STATIC src/unix_socket_server.cpp)

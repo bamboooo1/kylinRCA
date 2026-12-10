@@ -5,6 +5,9 @@
 
 #include <iosfwd>
 
+// 写入一组统计或证据字段，调用方负责对象外层和前置字段。
+void write_fields_json(std::ostream& output, const std::vector<DiagnosisField>& fields, bool has_fields);
+
 // 将当前告警列表写入统一 JSON；快照元数据由调用方写在外层。
 void write_diagnoses_json(std::ostream& output, const std::vector<Diagnosis>& diagnoses);
 

@@ -23,15 +23,24 @@ class ValidationTest(unittest.TestCase):
         empty = {"devices": [], "diagnoses": [], "window_complete": True,
                  "alert_consecutive_windows": 3, "recovery_consecutive_windows": 3,
                  "invalid_events": 0, "capacity_drops": 0, "late_events": 0}
-        self.rows = [copy.deepcopy(empty) for _ in range(10)]
+        self.rows = [dict(copy.deepcopy(empty), window_start_ns=i, window_end_ns=i + 1)
+                     for i in range(10)]
         for index in (2, 3, 4):
             self.rows[index]["devices"] = [{"device": "7:0", "sample_count": 20, "bytes": 40960,
                 "avg_duration_ns": 150000, "p95_duration_ns": 200000, "p99_duration_ns": 300000,
-                "window_abnormal": True, "abnormal_windows": index - 1, "recovery_windows": 0,
-                "diagnosis": "IO_LATENCY" if index == 4 else "NORMAL"}]
+                "window_abnormal": True}]
+            if index < 4:
+                self.rows[index]["devices"][0]["abnormal_windows"] = index - 1
         for index in (4, 5, 6):
-            self.rows[index]["diagnoses"] = [{"device": "7:0", "diagnosis": "IO_LATENCY",
-                "abnormal_windows": 3 if index == 4 else 0, "recovery_windows": index - 4}]
+            self.rows[index]["diagnoses"] = [{
+                "type": "IO_LATENCY",
+                "target": {"kind": "device", "dev_major": 7, "dev_minor": 0},
+                "window": {"start_ns": 4, "end_ns": 5},
+                "confidence": "high",
+                "evidence": {"sample_count": 20, "p95_duration_ns": 200000, "p99_duration_ns": 300000,
+                             "invalid_events": 0, "late_events": 0, "capacity_drops": 0,
+                             "abnormal_windows": 3 if index == 4 else 0, "recovery_windows": index - 4},
+            }]
         self.health = "".join(f"STAT {key}=0\n" for key in check.ZERO_STATS)
         self.health += "STAT emitted=60\nSUMMARY received=60 invalid=0 reads=0 writes=60 bytes=122880 pending=0\n"
         self.fio = {"jobs": [{"error": 0, "write": {"io_bytes": 122880}}]}
@@ -62,7 +71,7 @@ class ValidationTest(unittest.TestCase):
     def test_wrong_device_or_threshold(self):
         """逐项破坏设备归属、延迟门槛、样本门槛或诊断结果。"""
         for key, value in (("device", "8:0"), ("p95_duration_ns", 99999),
-                           ("sample_count", 9), ("diagnosis", "IO_LATENCY")):
+                           ("sample_count", 9), ("abnormal_windows", 3)):
             with self.subTest(key=key):
                 self.rows[3]["devices"][0][key] = value
                 with self.assertRaises(ValueError):
@@ -87,6 +96,10 @@ class ValidationTest(unittest.TestCase):
     def test_explicit_late_accounting(self):
         """迟到事件必须能与探针和接收计数对应，不能重复或漏计。"""
         self.rows[4]["late_events"] = 1
+        for row in self.rows[4:7]:
+            diagnosis = row["diagnoses"][0]
+            diagnosis["evidence"]["late_events"] = 1
+            diagnosis["confidence"] = "medium"
         with self.assertRaises(ValueError):
             self.validate()
         # 补齐第 61 条接收事件和对应 bytes 后，一条显式迟到才应被接受。

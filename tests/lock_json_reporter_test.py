@@ -14,25 +14,30 @@ class LockJsonReporterTest(unittest.TestCase):
         cls.reports = [json.loads(line) for line in completed.stdout.splitlines()]
 
     def test_empty_report(self):
-        report = self.reports[0]
-        self.assertEqual(report["type"], "lock_summary")
-        self.assertEqual(report["diagnosis"]["type"], "NORMAL")
+        frame = self.reports[0]
+        report = frame["lock"]
+        self.assertEqual(frame["diagnoses"], [])
+        self.assertNotIn("diagnosis", report)
         self.assertEqual(report["processes"], [])
         self.assertEqual(report["received_events"], 0)
         self.assertLess(report["window_start_ns"], report["window_end_ns"])
 
     def test_contention_evidence(self):
-        report = self.reports[1]
-        diagnosis = report["diagnosis"]
+        frame = self.reports[1]
+        report = frame["lock"]
+        self.assertEqual(len(frame["diagnoses"]), 1)
+        diagnosis = frame["diagnoses"][0]
+        evidence = diagnosis["evidence"]
         self.assertEqual(diagnosis["type"], "LOCK_CONTENTION")
-        self.assertEqual(diagnosis["pid"], 101)
-        self.assertEqual(diagnosis["lock_addr"], "0xfedcba9876543210")
-        self.assertEqual(diagnosis["waiting_threads"], 8)
-        self.assertEqual(diagnosis["waiting_tids"], list(range(1001, 1009)))
-        self.assertEqual(diagnosis["wait_count"], 8)
-        self.assertEqual(diagnosis["avg_wait_ns"], 100_000_000)
-        self.assertEqual(diagnosis["max_wait_ns"], 100_000_000)
-        self.assertEqual(diagnosis["total_wait_ns"], 800_000_000)
+        self.assertEqual(diagnosis["target"],
+                         {"kind": "lock", "pid": 101, "lock_addr": "0xfedcba9876543210"})
+        self.assertEqual(diagnosis["confidence"], "high")
+        self.assertEqual(evidence["waiting_threads"], 8)
+        self.assertEqual(evidence["waiting_tids"], list(range(1001, 1009)))
+        self.assertEqual(evidence["wait_count"], 8)
+        self.assertEqual(evidence["avg_wait_ns"], 100_000_000)
+        self.assertEqual(evidence["max_wait_ns"], 100_000_000)
+        self.assertEqual(evidence["total_wait_ns"], 800_000_000)
         self.assertEqual(report["received_events"], 10)
         self.assertEqual(report["rejected_events"], 0)
         self.assertEqual(report["late_events"], 0)
@@ -40,7 +45,7 @@ class LockJsonReporterTest(unittest.TestCase):
         self.assertEqual(report["thresholds"]["minimum_waiting_threads"], 2)
 
     def test_process_and_address_isolation(self):
-        processes = self.reports[1]["processes"]
+        processes = self.reports[1]["lock"]["processes"]
         self.assertEqual([process["pid"] for process in processes], [101, 202])
         first, second = processes
         self.assertEqual([lock["lock_addr"] for lock in first["locks"]],
@@ -51,15 +56,15 @@ class LockJsonReporterTest(unittest.TestCase):
 
     def test_recovery_does_not_relabel_old_evidence(self):
         recovering, recovered = self.reports[2:]
-        self.assertEqual(recovering["diagnosis"]["type"], "LOCK_CONTENTION")
-        self.assertEqual(recovering["diagnosis"]["recovery_windows"], 1)
-        self.assertEqual(recovering["diagnosis"]["evidence_window_end_ns"], 2_000_000_000)
-        self.assertEqual(recovering["window_end_ns"], 3_000_000_000)
-        self.assertEqual(recovering["processes"], [])
-        self.assertEqual(recovered["diagnosis"]["type"], "NORMAL")
-        self.assertEqual(recovered["diagnosis"]["pid"], 0)
-        self.assertEqual(recovered["diagnosis"]["waiting_tids"], [])
-        self.assertEqual(recovered["processes"], [])
+        self.assertEqual(len(recovering["diagnoses"]), 1)
+        diagnosis = recovering["diagnoses"][0]
+        self.assertEqual(diagnosis["type"], "LOCK_CONTENTION")
+        self.assertEqual(diagnosis["evidence"]["recovery_windows"], 1)
+        self.assertEqual(diagnosis["window"]["end_ns"], 2_000_000_000)
+        self.assertEqual(recovering["lock"]["window_end_ns"], 3_000_000_000)
+        self.assertEqual(recovering["lock"]["processes"], [])
+        self.assertEqual(recovered["diagnoses"], [])
+        self.assertEqual(recovered["lock"]["processes"], [])
 
 
 if __name__ == "__main__":

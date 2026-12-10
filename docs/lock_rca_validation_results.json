@@ -2,7 +2,7 @@
   "validation_kind": "historical_capture_replay",
   "capture_date": "2026-11-19",
   "fresh_bpf_capture": false,
-  "note": "Replay of the manual captures reviewed for PR #33. Keeps all raw events and three consecutive relevant windows per case.",
+  "note": "Replay of the manual captures reviewed for PR #33. Keeps all raw events and three consecutive relevant windows per case. Replay reports use the current Diagnosis schema; raw events, source log hashes and expected results retain the captured values.",
   "cases": [
     {
       "source_logs": [
@@ -240,7 +240,6 @@
         },
         "reports": [
           {
-            "type": "lock_summary",
             "wait_metric": "completed_futex_wait_ns",
             "window_start_ns": 347677000000000,
             "window_end_ns": 347678000000000,
@@ -255,35 +254,45 @@
               "minimum_waiting_threads": 2,
               "recovery_windows": 2
             },
-            "diagnosis": {
-              "type": "LOCK_CONTENTION",
-              "pid": 75948,
-              "lock_addr": "0x6312a9531020",
-              "evidence_window_start_ns": 347677000000000,
-              "evidence_window_end_ns": 347678000000000,
-              "recovery_windows": 0,
-              "event_count": 8,
-              "wait_count": 8,
-              "waiting_threads": 8,
-              "avg_wait_ns": 105172964,
-              "max_wait_ns": 109333505,
-              "total_wait_ns": 841383717,
-              "short_wait_count": 0,
-              "eagain_count": 0,
-              "timeout_count": 0,
-              "interrupted_count": 0,
-              "other_error_count": 0,
-              "waiting_tids": [
-                76219,
-                76220,
-                76221,
-                76222,
-                76223,
-                76224,
-                76225,
-                76226
-              ]
-            },
+            "diagnoses": [
+              {
+                "type": "LOCK_CONTENTION",
+                "target": {
+                  "kind": "lock",
+                  "pid": 75948,
+                  "lock_addr": "0x6312a9531020"
+                },
+                "window": {
+                  "start_ns": 347677000000000,
+                  "end_ns": 347678000000000
+                },
+                "confidence": "high",
+                "evidence": {
+                  "recovery_windows": 0,
+                  "event_count": 8,
+                  "wait_count": 8,
+                  "waiting_threads": 8,
+                  "avg_wait_ns": 105172964,
+                  "max_wait_ns": 109333505,
+                  "total_wait_ns": 841383717,
+                  "short_wait_count": 0,
+                  "eagain_count": 0,
+                  "timeout_count": 0,
+                  "interrupted_count": 0,
+                  "other_error_count": 0,
+                  "waiting_tids": [
+                    76219,
+                    76220,
+                    76221,
+                    76222,
+                    76223,
+                    76224,
+                    76225,
+                    76226
+                  ]
+                }
+              }
+            ],
             "processes": [
               {
                 "pid": 75948,
@@ -368,7 +377,6 @@
             ]
           },
           {
-            "type": "lock_summary",
             "wait_metric": "completed_futex_wait_ns",
             "window_start_ns": 347678000000000,
             "window_end_ns": 347679000000000,
@@ -383,39 +391,48 @@
               "minimum_waiting_threads": 2,
               "recovery_windows": 2
             },
-            "diagnosis": {
-              "type": "LOCK_CONTENTION",
-              "pid": 75948,
-              "lock_addr": "0x6312a9531020",
-              "evidence_window_start_ns": 347677000000000,
-              "evidence_window_end_ns": 347678000000000,
-              "recovery_windows": 1,
-              "event_count": 8,
-              "wait_count": 8,
-              "waiting_threads": 8,
-              "avg_wait_ns": 105172964,
-              "max_wait_ns": 109333505,
-              "total_wait_ns": 841383717,
-              "short_wait_count": 0,
-              "eagain_count": 0,
-              "timeout_count": 0,
-              "interrupted_count": 0,
-              "other_error_count": 0,
-              "waiting_tids": [
-                76219,
-                76220,
-                76221,
-                76222,
-                76223,
-                76224,
-                76225,
-                76226
-              ]
-            },
+            "diagnoses": [
+              {
+                "type": "LOCK_CONTENTION",
+                "target": {
+                  "kind": "lock",
+                  "pid": 75948,
+                  "lock_addr": "0x6312a9531020"
+                },
+                "window": {
+                  "start_ns": 347677000000000,
+                  "end_ns": 347678000000000
+                },
+                "confidence": "high",
+                "evidence": {
+                  "recovery_windows": 1,
+                  "event_count": 8,
+                  "wait_count": 8,
+                  "waiting_threads": 8,
+                  "avg_wait_ns": 105172964,
+                  "max_wait_ns": 109333505,
+                  "total_wait_ns": 841383717,
+                  "short_wait_count": 0,
+                  "eagain_count": 0,
+                  "timeout_count": 0,
+                  "interrupted_count": 0,
+                  "other_error_count": 0,
+                  "waiting_tids": [
+                    76219,
+                    76220,
+                    76221,
+                    76222,
+                    76223,
+                    76224,
+                    76225,
+                    76226
+                  ]
+                }
+              }
+            ],
             "processes": []
           },
           {
-            "type": "lock_summary",
             "wait_metric": "completed_futex_wait_ns",
             "window_start_ns": 347679000000000,
             "window_end_ns": 347680000000000,
@@ -430,26 +447,7 @@
               "minimum_waiting_threads": 2,
               "recovery_windows": 2
             },
-            "diagnosis": {
-              "type": "NORMAL",
-              "pid": 0,
-              "lock_addr": "0x0",
-              "evidence_window_start_ns": 0,
-              "evidence_window_end_ns": 0,
-              "recovery_windows": 0,
-              "event_count": 0,
-              "wait_count": 0,
-              "waiting_threads": 0,
-              "avg_wait_ns": 0,
-              "max_wait_ns": 0,
-              "total_wait_ns": 0,
-              "short_wait_count": 0,
-              "eagain_count": 0,
-              "timeout_count": 0,
-              "interrupted_count": 0,
-              "other_error_count": 0,
-              "waiting_tids": []
-            },
+            "diagnoses": [],
             "processes": []
           }
         ]
@@ -689,7 +687,6 @@
         },
         "reports": [
           {
-            "type": "lock_summary",
             "wait_metric": "completed_futex_wait_ns",
             "window_start_ns": 347902000000000,
             "window_end_ns": 347903000000000,
@@ -704,26 +701,7 @@
               "minimum_waiting_threads": 2,
               "recovery_windows": 2
             },
-            "diagnosis": {
-              "type": "NORMAL",
-              "pid": 0,
-              "lock_addr": "0x0",
-              "evidence_window_start_ns": 0,
-              "evidence_window_end_ns": 0,
-              "recovery_windows": 0,
-              "event_count": 0,
-              "wait_count": 0,
-              "waiting_threads": 0,
-              "avg_wait_ns": 0,
-              "max_wait_ns": 0,
-              "total_wait_ns": 0,
-              "short_wait_count": 0,
-              "eagain_count": 0,
-              "timeout_count": 0,
-              "interrupted_count": 0,
-              "other_error_count": 0,
-              "waiting_tids": []
-            },
+            "diagnoses": [],
             "processes": [
               {
                 "pid": 77274,
@@ -765,7 +743,6 @@
             ]
           },
           {
-            "type": "lock_summary",
             "wait_metric": "completed_futex_wait_ns",
             "window_start_ns": 347903000000000,
             "window_end_ns": 347904000000000,
@@ -780,30 +757,10 @@
               "minimum_waiting_threads": 2,
               "recovery_windows": 2
             },
-            "diagnosis": {
-              "type": "NORMAL",
-              "pid": 0,
-              "lock_addr": "0x0",
-              "evidence_window_start_ns": 0,
-              "evidence_window_end_ns": 0,
-              "recovery_windows": 0,
-              "event_count": 0,
-              "wait_count": 0,
-              "waiting_threads": 0,
-              "avg_wait_ns": 0,
-              "max_wait_ns": 0,
-              "total_wait_ns": 0,
-              "short_wait_count": 0,
-              "eagain_count": 0,
-              "timeout_count": 0,
-              "interrupted_count": 0,
-              "other_error_count": 0,
-              "waiting_tids": []
-            },
+            "diagnoses": [],
             "processes": []
           },
           {
-            "type": "lock_summary",
             "wait_metric": "completed_futex_wait_ns",
             "window_start_ns": 347904000000000,
             "window_end_ns": 347905000000000,
@@ -818,26 +775,7 @@
               "minimum_waiting_threads": 2,
               "recovery_windows": 2
             },
-            "diagnosis": {
-              "type": "NORMAL",
-              "pid": 0,
-              "lock_addr": "0x0",
-              "evidence_window_start_ns": 0,
-              "evidence_window_end_ns": 0,
-              "recovery_windows": 0,
-              "event_count": 0,
-              "wait_count": 0,
-              "waiting_threads": 0,
-              "avg_wait_ns": 0,
-              "max_wait_ns": 0,
-              "total_wait_ns": 0,
-              "short_wait_count": 0,
-              "eagain_count": 0,
-              "timeout_count": 0,
-              "interrupted_count": 0,
-              "other_error_count": 0,
-              "waiting_tids": []
-            },
+            "diagnoses": [],
             "processes": []
           }
         ]

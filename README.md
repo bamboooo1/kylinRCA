@@ -65,7 +65,7 @@ sudo ./build/kylinrcad > /tmp/kylinrcad.json
 
 可用 `--config config/kylinrca.conf.example` 设置模块开关、公共窗口时长和日志等级。
 至少启用一个采集模块。daemon 每次发布快照时向标准输出写一条 `daemon_report` JSON，
-退出时最后一条的 `data.final` 为 `true`。运行日志写标准错误。
+退出时最后一条的 `data.final` 为 `true`，`data.io_health` 保留退出时的 I/O 计数和探针状态。运行日志写标准错误。
 
 看到 `[daemon] Ready` 后，可以在另一个终端用真实负载验证 Syscall、CPU、Lock 链路：
 
@@ -130,11 +130,12 @@ sudo ./build/kylinrca_client report --format markdown
 ./build/kylinrca_client --help
 ```
 
-`status` 显示模块开关、事件计数和已结算窗口数。`top` 按模块列出最近窗口的起止时间、
+`status` 显示模块开关、事件计数、采样可用性和已结算窗口数。I/O 累计计数及探针健康见 `data.io`。`top` 按模块列出最近窗口的起止时间、
 排序指标和最多 10 个热点，责任对象分别用 PID 和系统调用编号、PID 和 TID、PID 和锁地址、
 设备主次编号和进程 PID 标识。没有可用窗口的模块显示为 `null`。`report` 默认输出 JSON，
-其中的 `data.diagnoses` 是五模块当前告警数组。Markdown 直接输出可保存的文档，
-同一个 `snapshot_id` 的两种报告使用相同证据。失败信息写到标准错误，命令以非零状态退出。
+`data.diagnoses` 是五模块当前告警数组，恢复后撤下对应条目。模块明细提供 CPU 窗口指标、
+Lock 等待统计、I/O 延迟统计和 Syscall 累计统计（`data.syscall.processes`）。
+Markdown 直接输出可保存的文档，同一个 `snapshot_id` 的两种报告使用相同证据。失败信息写到标准错误，命令以非零状态退出。
 
 公共配置设 `enable_memory=true` 可采集内存。Memory 在 `status` 显示采样状态，
 在 `top` 按进程 RSS 排名，在统一报告里以系统为告警对象。

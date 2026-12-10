@@ -34,7 +34,6 @@ struct DaemonSnapshot {
     std::string top_json;
     std::string report_json;
     DiagnosisReport diagnosis_report;
-    IoSnapshot io; // 同批发布的 I/O 明细，保留尾窗和健康计数。
 };
 
 class SnapshotStore {

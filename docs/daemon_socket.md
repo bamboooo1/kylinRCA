@@ -78,13 +78,14 @@ final tick 不增加公共窗口计数，也不确认新的 Syscall 告警。
 | `processed_events` | 分析线程自启动以来消费的四类事件数量，不包含 tick |
 | `sampling` | syscall/cpu/lock/io 的采样状态，取值为 disabled、waiting_for_sample、ok、unavailable |
 | `cpu_scheduling_evidence_valid` | 有 CPU 使用率窗口时报告调度证据的有效性；没有该窗口时为 null |
+| `io` | I/O 累计读写、字节、无效/迟到/容量丢弃和 `probe` 计数；禁用时为 null |
 | `memory` | Memory 采样状态、采样间隔和最近样本 |
 
-消费计数包含随后被分析器拒绝的事件，并非 BPF 内核总数。I/O 的 invalid、late、
-capacity_drops、字节数和探针健康数据保留在 report.io，Lock 细分计数保留在 report.lock。
+消费计数包含随后被分析器拒绝的事件，并非 BPF 内核总数。I/O 累计迟到计数为 `status.data.io.late_events`，
+Lock 分析器的细分计数在 `report.data.lock`。
 所有时间戳和耗时以纳秒计；时间戳使用 CLOCK_MONOTONIC，不是日历时间。
 Syscall、Lock 和 I/O 结算的空窗仍是可用窗口。CPU 当前使用率不可用时会中断连续确认并撤下 CPU 告警。
-CPU 使用率可读但调度证据不足时，保留使用率规则；I/O 健康读数缺失时 `report.io.probe=null`，
+CPU 使用率可读但调度证据不足时，保留使用率规则；I/O 健康读数缺失时 `status.data.io.probe=null`，
 该窗口已经收到的 I/O 事件仍可参与分析。
 
 ## top
@@ -116,19 +117,18 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
 ## report
 
 外层含 `snapshot_id`、`updated_ns`、`final`、`diagnoses` 和四个模块明细。
-禁用模块的明细为 null。原 `report` JSON 查询继续提供以下明细，供已有工具读取计数和阈值：
+禁用的模块和还没有窗口的 CPU、Lock、I/O 明细为 `null`。
 
-- syscall：since_ns、until_ns、summary，summary 保留原 syscall_summary 格式。
-  累计表仍清理已退出且超过 60 秒无事件的进程，不是永久历史档案。
-- cpu：原 cpu_summary，保留诊断、责任/受害线程、runtime、窗口和实际配置 thresholds。
-  没有有效采样窗口时为 null；最终消息不把最近 CPU 结果误标成零时间窗口。
-- lock：原 lock_summary，含逐锁统计、阈值和诊断；恢复期间保留的触发证据使用
-  独立 evidence_window_*，不标成当前窗口。
-- io：原 io_status，包含 enabled、累计计数、probe 和最近 report。
-  已启用但还没有窗口时，io_status.report 为 null；诊断、拒收原因和健康字段不丢失。
-- diagnoses：五模块当前已确认的告警数组。每项包含 `type`、`target`、`window`、
-  `confidence` 和 `evidence`。诊断窗口是采集证据的区间，恢复期间仍指向最近一次符合异常条件的窗口。
-  查到空数组时，可从 `status.sampling` 和 `status.memory` 了解哪些模块的采样可用。
+- `data.syscall` 含 `since_ns`、`until_ns` 和 `processes`。累计表会清理已退出且超过 60 秒无事件的进程。
+- `data.cpu` 含系统使用率、有效的调度等待汇总、窗口和实际配置 `thresholds`。
+  各线程的使用率与 runtime 有效性见 `top.data.cpu.items`。
+- `data.lock` 含当前窗口的逐锁等待指标、阈值和分析器的累计接收、拒收与迟到计数。
+- `data.io` 含已结算窗口的设备样本数、字节、读写次数、错误、平均延迟、P95/P99 及窗口拒收计数。
+  `window_abnormal` 是当窗的指标判断，尚待确认的连续次数在设备统计中。活动告警的连续次数在其证据中。
+- `data.diagnoses` 是五模块当前已确认的告警数组。每项含 `type`、`target`、`window`、
+  `confidence` 和 `evidence`。恢复观察期间，`window` 仍指向最近一次满足条件的证据窗口。
+  Lock 和 I/O 的 `evidence.recovery_windows` 表示当前恢复进度。告警恢复后从数组撤下，
+  可结合 `status.data.sampling` 和 `status.data.memory` 确认采样可用性。
 
 | 类型 | 责任对象及证据 |
 | --- | --- |
@@ -154,10 +154,10 @@ Syscall 规则读 [syscall.conf.example](../config/syscall.conf.example)，用 `
 
 daemon 标准输出统一为逐行 JSON，每行形如 `{"type":"daemon_report","data":{...}}`，
 `data` 与该批次的 Socket `report` 数据一致，最后一行带 `data.final=true`。
-迁移旧脚本时可用 `jq -c 'select(.data.final) | .data.io'` 读取最终 I/O 状态，
-或从 `data.cpu`、`data.lock`、`data.syscall.summary` 读取对应模块明细。
+最后一行还包含同批的 `data.io_health`，可用 `jq -c 'select(.data.final) | .data.io_health'`
+核对退出时的 I/O 累计计数及探针健康。平时通过 `status.data.io` 查询这一组计数。
 同一个模块窗口可能被后续 Memory tick 再次携带，按窗口边界去重可恢复模块窗口序列。
-独立 smoke 工具仍提供各自的模块输出，daemon 运行日志走标准错误。
+独立 smoke 工具继续记录各自的采集数据，告警数组使用同一诊断格式。daemon 运行日志走标准错误。
 
 ## Memory 查询与规则
 
@@ -217,8 +217,10 @@ OOM 风险预警为 `medium`，观察到新增 OOM kill 时为 `high`。
 首次计数采样只建立基线；可用率仍可参与判断，若首样本便触发，可用率窗口的起止相同。
 
 Ubuntu 实采验证脚本连续通过 CLI 查询三个命令，核对空闲期无告警、限额负载的 PID 和 RSS、
-系统告警、停止负载后的有效恢复，以及退出和 Socket 回收。脚本以空闲内存余量计算本轮
-测试阈值，分配并写入 256 MiB，开始前核对系统和 cgroup v2 余量。结果含配置、日志和完整查询。
+系统告警、停止负载后的有效恢复，以及退出和 Socket 回收。脚本取启动前五次可用内存读数的中位数，
+把测试触发线和恢复线设在该值减去预计负载的 5/8、3/8 处，给停载后的系统波动留出空间。
+默认分配并写入 256 MiB，开始前核对系统和 cgroup v2 余量。结果含配置、日志和完整查询。
+如果等待超时，`results.json` 的 `phase_timeout` 会记录采样状态、有效样本数及可用率范围。
 
 ```bash
 python3 scripts/check_memory.py --build build

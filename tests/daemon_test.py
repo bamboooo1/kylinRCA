@@ -141,17 +141,17 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(top_data["lock"]["items"][0]["total_wait_ns"], 120_000_000)
 
         report_data = self.query("report")["data"]
-        reported_processes = report_data["syscall"]["summary"]["processes"]
+        reported_processes = report_data["syscall"]["processes"]
         self.assertIn(9999, [entry["pid"] for entry in reported_processes])
-        self.assertEqual(report_data["cpu"]["diagnosis"]["culprit_tid"], 201)
+        self.assertEqual(report_data["cpu"]["system_usage_percent"], 90)
         self.assertEqual(report_data["cpu"]["thresholds"]["high_usage_threshold_percent"], 80.5)
-        self.assertTrue(report_data["io"]["enabled"])
-        self.assertEqual(report_data["io"]["received"], 2)
-        self.assertEqual(report_data["io"]["bytes"], 8192)
-        self.assertEqual(report_data["io"]["probe"]["pending"], 2)
+        self.assertTrue(status_response["data"]["modules"]["io"])
+        self.assertEqual(status_response["data"]["io"]["received"], 2)
+        self.assertEqual(status_response["data"]["io"]["bytes"], 8192)
+        self.assertEqual(status_response["data"]["io"]["probe"]["pending"], 2)
         self.assertEqual([entry["device"] for entry in top_data["io"]["items"]], ["7:1", "7:0"])
         self.assertEqual([entry["p95_duration_ns"] for entry in top_data["io"]["items"]], [30, 10])
-        self.assertEqual(report_data["lock"]["diagnosis"]["type"], "LOCK_CONTENTION")
+        self.assertEqual([row["type"] for row in report_data["diagnoses"]], ["LOCK_CONTENTION"])
 
         self.publish("idle")
         idle_top = self.query("top")["data"]
@@ -233,6 +233,10 @@ class DaemonQueryTest(unittest.TestCase):
         """在同一个批次核对五模块诊断，并观察停止负载后保留证据与清除告警。"""
         self.publish("unified_alert")
         frame = self.query("report")["data"]
+        for detail in (frame["cpu"], frame["lock"], frame["io"], *frame["io"]["devices"]):
+            self.assertNotIn("diagnosis", detail)
+            self.assertNotIn("diagnoses", detail)
+        self.assertNotIn("summary", frame["syscall"])
         reports = {row["type"]: row for row in frame["diagnoses"]}
         self.assertEqual(set(reports), {"SYSCALL_ERROR_BURST", "CPU_RUNQUEUE_PRESSURE",
                                        "LOCK_CONTENTION", "IO_LATENCY", "MEMORY_PRESSURE"})
@@ -262,9 +266,15 @@ class DaemonQueryTest(unittest.TestCase):
 
         self.publish("unified_recovery")
         recovery = self.query("report")["data"]
-        self.assertEqual(recovery["diagnoses"], frame["diagnoses"][1:])
-        self.assertEqual(recovery["cpu"]["diagnosis"]["culprit_pid"], 600)
-        self.assertEqual(recovery["io"]["report"]["devices"], [])
+        expected = frame["diagnoses"][1:]
+        for row in expected:
+            if row["type"] in ("IO_LATENCY", "LOCK_CONTENTION"):
+                row["evidence"]["recovery_windows"] = 1
+            if row["type"] == "IO_LATENCY":
+                row["evidence"]["abnormal_windows"] = 0
+        self.assertEqual(recovery["diagnoses"], expected)
+        self.assertEqual(self.query("top")["data"]["cpu"]["items"][0]["pid"], 600)
+        self.assertEqual(recovery["io"]["devices"], [])
         self.publish("unified_recovered")
         self.assertEqual(self.query("report")["data"]["diagnoses"], [])
         self.assertIn("No active diagnoses.", self.query("report-markdown")["data"]["markdown"])
@@ -273,7 +283,7 @@ class DaemonQueryTest(unittest.TestCase):
         """缺失与恢复有不同 status，缺少归因证据时保留异常并标记 unknown。"""
         initial = self.query("status")["data"]
         self.assertEqual(initial["sampling"], dict.fromkeys(("syscall", "cpu", "lock", "io"), "waiting_for_sample"))
-        self.assertIsNone(self.query("report")["data"]["io"]["probe"])
+        self.assertIsNone(initial["io"]["probe"])
         self.publish("unified_unavailable")
         status = self.query("status")["data"]
         self.assertEqual(status["sampling"]["cpu"], "unavailable")
@@ -296,7 +306,7 @@ class DaemonQueryTest(unittest.TestCase):
         io_top = self.query("top")["data"]["io"]
         self.assertEqual([item["dev_minor"] for item in io_top["items"]], [2, 5, 8, 11, 1, 4, 7, 10, 0, 3])
         self.assertEqual([item["p95_duration_ns"] for item in io_top["items"]], [30] * 4 + [20] * 4 + [10] * 2)
-        self.assertEqual(self.query("report")["data"]["io"]["received"], 13)
+        self.assertEqual(self.query("status")["data"]["io"]["received"], 13)
 
     def test_final_tick_flushes_lock_when_io_is_disabled(self):
         self.publish("lock_tail")
@@ -320,23 +330,26 @@ class DaemonQueryTest(unittest.TestCase):
 
     def test_io_alert_recovery_tail_and_health(self):
         self.assertIsNone(self.query("top")["data"]["io"])
-        self.assertIsNone(self.query("report")["data"]["io"]["report"])
+        self.assertIsNone(self.query("report")["data"]["io"])
         self.publish("io_alert")
-        io_state = self.query("report")["data"]["io"]
-        self.assertEqual(io_state["received"], 3)
-        self.assertEqual(io_state["report"]["diagnoses"][0]["diagnosis"], "IO_LATENCY")
-        self.assertEqual(io_state["report"]["window_end_ns"], 4_000_000_000)
+        frame = self.query("report")["data"]
+        self.assertEqual(self.query("status")["data"]["io"]["received"], 3)
+        self.assertEqual([row["type"] for row in frame["diagnoses"]], ["IO_LATENCY"])
+        self.assertEqual(frame["io"]["window_end_ns"], 4_000_000_000)
+        self.assertNotIn("io_health", frame)
         self.publish("io_recovery")
-        recovered = self.query("report")["data"]["io"]
-        self.assertEqual(recovered["received"], 3)
-        self.assertEqual(recovered["report"]["diagnoses"], [])
+        recovered = self.query("report")["data"]
+        self.assertEqual(self.query("status")["data"]["io"]["received"], 3)
+        self.assertEqual(recovered["diagnoses"], [])
         self.assertEqual(self.query("top")["data"]["io"]["items"], [])
         self.publish("io_tail")
-        tail = self.query("report")["data"]["io"]
-        self.assertFalse(tail["report"]["window_complete"])
-        self.assertEqual(tail["report"]["window_end_ns"], 1_300_000_000)
-        self.assertEqual(tail["probe"]["pending"], 2)
-        self.assertEqual(self.query("status")["data"]["completed_windows"], 0)
+        tail = self.query("report")["data"]
+        self.assertFalse(tail["io"]["window_complete"])
+        self.assertEqual(tail["io"]["window_end_ns"], 1_300_000_000)
+        status = self.query("status")["data"]
+        self.assertEqual(status["io"]["probe"]["pending"], 2)
+        self.assertEqual(tail["io_health"], status["io"])
+        self.assertEqual(status["completed_windows"], 0)
 
     def test_protocol_errors_fragmentation_and_disconnect(self):
         for command in ("", "unknown", "status extra", "status\r"):
@@ -487,9 +500,9 @@ class DaemonPipelineTest(unittest.TestCase):
         final = rows[0]["data"]
         self.assertTrue(final["final"])
         self.assertEqual(final["snapshot_id"], 1)
-        self.assertEqual(final["io"]["received"], 1)
-        self.assertEqual(final["io"]["probe"]["pending"], 2)
-        self.assertFalse(final["io"]["report"]["window_complete"])
+        self.assertEqual(final["io_health"]["received"], 1)
+        self.assertEqual(final["io_health"]["probe"]["pending"], 2)
+        self.assertFalse(final["io"]["window_complete"])
 
     def test_module_config_options(self):
         binary = DAEMON

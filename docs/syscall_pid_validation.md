@@ -78,12 +78,10 @@ from pathlib import Path
 import sys
 
 pid = int(sys.argv[1])
-text = Path("/tmp/kylinrca-syscall-fixed.log").read_text()
-marker = text.find('"type": "syscall_summary"')
-if marker < 0:
+lines = Path("/tmp/kylinrca-syscall-fixed.log").read_text().splitlines()
+report = next((json.loads(line) for line in reversed(lines) if line.startswith('{"processes":')), None)
+if report is None:
     raise SystemExit("日志中没有最终 JSON，请检查 loader 是否已正常停止，以及 tee 是否保留了报告。")
-start = text.rfind("{", 0, marker)
-report, _ = json.JSONDecoder().raw_decode(text[start:])
 found = next((p for p in report["processes"] if p["pid"] == pid), None)
 print(json.dumps(found, ensure_ascii=False, indent=2) if found else f"未找到 PID {pid} 的统计")
 PY

@@ -163,7 +163,9 @@ int main()
             }
 
             // 11. 将真实内核事件统计转换成 JSON
-            std::cout << report_syscalls(analyzer) << std::endl;
+            std::cout << "{\"processes\":";
+            write_syscall_stats(std::cout, analyzer);
+            std::cout << "}" << std::endl;
         }
     }
 

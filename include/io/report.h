@@ -17,8 +17,8 @@ struct IoSnapshot {
     std::optional<IoProbeHealth> probe; // 主线程未取得有效健康读数时为空。
 };
 
-// 供快照和独立采集工具输出一个已结算的 I/O 窗口，包括设备指标、拒收计数和告警。
-std::string report_io(const IoReport& report);
+// 供快照和独立采集工具输出一个已结算的 I/O 窗口，保留设备指标、待确认次数和窗口拒收计数。
+void write_io_stats(std::ostream& output, const IoReport& report);
 
 // 将 I/O 已结算报告中的持续告警逐设备追加，使用各设备原触发窗口。
 void append_io_diagnoses(std::vector<Diagnosis>& diagnoses, const IoReport& report);
@@ -27,8 +27,8 @@ void append_io_diagnoses(std::vector<Diagnosis>& diagnoses, const IoReport& repo
 IoSnapshot make_io_snapshot(bool enabled, const IoAnalyzer& analysis,
                             const std::optional<IoProbeHealth>& health);
 
-// 将状态副本转换为统一报告的 I/O 明细，缺少窗口或健康读数时输出 null。
-std::string io_snapshot_json(const IoSnapshot& snapshot);
+// 供 status 和退出报告写入累计计数及探针健康；禁用或探针读数缺失时在相应位置写 null。
+void write_io_health(std::ostream& output, const IoSnapshot& snapshot);
 
 // 快照生成 top 响应时调用，将最近窗口中有样本的设备写为 JSON 数组，最多输出 limit 项。
 void write_io_top(std::ostream& output, const IoReport& report, std::size_t limit);

@@ -1,5 +1,7 @@
 # W3 B 第二个任务：IoAnalyzer 与 I/O RCA
 
+本文保留当时的报告格式和实测结果。现行字段见 [daemon 查询协议](daemon_socket.md#report)。
+
 日期：2026-11-17（Asia/Shanghai）  
 分支：feat/io-analyzer  
 任务：https://github.com/bamboooo1/kylinRCA/issues/25

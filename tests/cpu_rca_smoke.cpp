@@ -1,3 +1,5 @@
+#include "cpu/report.h"
+#include "diagnosis_reporter.h"
 #include "cpu/collector.h"
 #include "tracer_bpf_config.h"
 #include <bpf/bpf.h>
@@ -445,56 +447,21 @@ int main(
             }
             analyzer.process_usage(*observation);
 
-            // 获取只读诊断结果，下面仅负责把字段打印到终端。
-            const CpuDiagnosis& diagnosis =
-                analyzer.diagnosis();
-
-            /*
-             * 输出分成三类：
-             * 1. state/system：系统是否持续高 CPU；
-             * 2. culprit_*：真正消耗 CPU 最多的进程和线程；
-             * 3. victim_*：runqueue 等待最久的线程，它不一定是责任线程。
-             */
-            std::cout
-                << "[CPU RCA]"
-                << " sample_ns=" << cpu_monotonic_ns()
-                << " state="
-                << cpu_diagnosis_state_name(
-                    diagnosis.state)
-                << " system="
-                << diagnosis.system_usage_percent
-                << "%"
-                << " culprit_pid="
-                << diagnosis.culprit_pid
-                << " process_comm="
-                << diagnosis.culprit_process_comm
-                << " process_usage="
-                << diagnosis.
-                    culprit_process_usage_percent
-                << "%"
-                << " culprit_tid="
-                << diagnosis.culprit_tid
-                << " thread_comm="
-                << diagnosis.culprit_thread_comm
-                << " thread_usage="
-                << diagnosis.
-                    culprit_thread_usage_percent
-                << "%"
-                << " culprit_oncpu_ns="
-                << diagnosis.culprit_oncpu_time_ns
-                << " runtime_valid=" << diagnosis.culprit_runtime_valid
-                << " runtime_window_ns=" << diagnosis.culprit_runtime_window_ns
-                << " runtime_uncertainty_ns=" << diagnosis.culprit_runtime_uncertainty_ns
-                << " culprit_runqueue_ns="
-                << diagnosis.culprit_runqueue_delay_ns
-                << " victim_tid="
-                << diagnosis.victim_tid
-                << " victim_max_runqueue_ns="
-                << diagnosis.
-                    victim_max_runqueue_delay_ns
-                << " consecutive="
-                << diagnosis.consecutive_samples
-                << std::endl;
+            // 验收用当窗热点核对 /proc 与 BPF 读数，持续告警则保留先前触发窗的证据。
+            const auto& hotspot = analyzer.diagnosis();
+            std::vector<Diagnosis> diagnoses;
+            append_cpu_diagnoses(diagnoses, analyzer);
+            std::cout << "{\"sample_ns\":" << cpu_monotonic_ns()
+                      << ",\"hotspot\":{\"pid\":" << hotspot.culprit_pid << ",\"comm\":";
+            write_json_string(std::cout, hotspot.culprit_thread_comm);
+            std::cout << ",\"usage_percent\":" << hotspot.culprit_thread_usage_percent
+                      << ",\"runtime_valid\":" << std::boolalpha << hotspot.culprit_runtime_valid
+                      << ",\"runtime_ns\":" << hotspot.culprit_oncpu_time_ns
+                      << ",\"runtime_window_ns\":" << hotspot.culprit_runtime_window_ns
+                      << ",\"runtime_uncertainty_ns\":" << hotspot.culprit_runtime_uncertainty_ns
+                      << "},\"diagnoses\":";
+            write_diagnoses_json(std::cout, diagnoses);
+            std::cout << '}' << std::endl;
         }
 
         next_sample_time = sampled_at + std::chrono::seconds(1);

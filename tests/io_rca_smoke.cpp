@@ -1,3 +1,4 @@
+#include "diagnosis_reporter.h"
 #include "bpf_abi/io.h"
 #include "event.h"
 #include "io/analyzer.h"
@@ -29,6 +30,18 @@ struct Consumer {
     unsigned long long limit = 0; // 控制打印多少条原始事件.
 };
 
+// 事件或定时读取结算窗口后调用，独立工具使用与 daemon 相同的统计和告警字段。
+static void print_window(const IoReport& report)
+{
+    std::vector<Diagnosis> diagnoses;
+    append_io_diagnoses(diagnoses, report);
+    std::cout << "{\"io\":";
+    write_io_stats(std::cout, report);
+    std::cout << ",\"diagnoses\":";
+    write_diagnoses_json(std::cout, diagnoses);
+    std::cout << '}' << std::endl;
+}
+
 /* 定义接收函数：
  * 每消费到一条事件，就调用一次这个函数来处理它 
  */
@@ -58,7 +71,7 @@ static int receive(void *ctx, void *data, size_t size)
                   << " status=" << e.status << " pid=0 tid=0\n";
     // 事件处理可能跨过窗口，及时取走已结算报告；输出职责仍属于采集入口。
     for (const auto& report : c.analyzer.take_reports())
-        std::cout << report_io(report) << std::endl;
+        print_window(report);
     return 0;
 }
 
@@ -236,7 +249,7 @@ int main(int argc, char **argv)
             // 分析器管理固定窗口，主循环只负责通知时间并输出结算结果。
             consumer.analyzer.advance_window(cutoff);
             for (const auto& report : consumer.analyzer.take_reports())
-                std::cout << report_io(report) << std::endl;
+                print_window(report);
             if (err < 0 && err != -EINTR) {
                 std::cerr << "RingBuffer poll failed: " << err << "\n";
                 result = 1; break;
@@ -247,7 +260,7 @@ int main(int argc, char **argv)
     if (!links.empty()) {
         consumer.analyzer.flush(now_ns());
         for (const auto& report : consumer.analyzer.take_reports())
-            std::cout << report_io(report) << std::endl;
+            print_window(report);
     }
 
     if (!links.empty()) {

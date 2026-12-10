@@ -1,3 +1,4 @@
+#include "diagnosis_reporter.h"
 /*用户态入口，负责加载内核探针、接收锁事件、打印结果和清理资源。
     这个程序负责把编译后的 lock.bpf.o 加载到内核、写入配置、挂载探针，然后等待 RingBuffer 中的事件。
     收到事件后，它先检查版本、类型和长度，再打印字段；--analyze 同时输出窗口诊断。
@@ -123,11 +124,18 @@ uint64_t monotonic_ns()
     return static_cast<uint64_t>(now.tv_sec) * 1'000'000'000ULL + now.tv_nsec;
 }
 
-/*每个已结算窗口输出一次；原始事件格式保持兼容现有采集验收脚本。*/
+// 独立探针为每个已结算窗口输出统计和统一诊断；脚本用另行输出的原始事件复算结果。
 void report_window(EventContext& context)
 {
     if (context.analyzer.window_end_ns() != context.reported_end_ns) {
-        std::cout << report_locks(context.analyzer) << std::flush;
+        std::vector<Diagnosis> diagnoses;
+        append_lock_diagnoses(diagnoses, context.analyzer);
+        std::cout << "{\"lock\":";
+        write_lock_stats(std::cout, context.analyzer);
+        std::cout << ",\"diagnoses\":";
+        write_diagnoses_json(std::cout, diagnoses);
+        std::cout << "}\n";
+        std::cout.flush();
         context.reported_end_ns = context.analyzer.window_end_ns();
     }
 }
