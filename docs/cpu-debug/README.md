@@ -1,5 +1,7 @@
 # CPU 调度、线程身份与窗口统计修复学习记录
 
+本文中的独立采集命令对应历史版本。现行 CPU 普通压力、过量订阅与原始探针专项由 `sudo python3 scripts/check_daemon.py --suite cpu` 运行。
+
 日期：2026-11-12。平台：Ubuntu / WSL2，6.18.33.2-microsoft-standard-WSL2，x86_64。
 本轮基于 feat/cpu-rca 的 83167d3，在 fix/cpu-timing 上修改。没有自动提交或推送。
 
@@ -185,12 +187,11 @@ sudo unshare --pid --fork --mount-proc python3 scripts/check_cpu_pipeline.py --l
 | 文件 | 本轮修改与阅读重点 |
 |---|---|
 | bpf/cpu.bpf.c | raw wakeup/switch、统一内部 key、取时顺序、运行累计、任务释放清理 |
-| include/cpu_bpf_config.h | 将观测者 PID namespace inode 写入 Map |
-| include/cpu_runtime.h | 内核/用户态共享快照布局、生命周期 |
-| include/cpu_runtime_sampler.h | 当前运行尾部补偿、单调时钟、累计差分与有效性 |
-| include/cpu_probe_stats.h | 共享探针计数编号 |
-| src/proc_cpu_sampler.cpp | stat 第22字段、每线程读取时间、采样 hook |
-| src/cpu_analyzer.cpp | 实时快照证据、排队事件按时间归窗、独立告警计数 |
+| include/bpf_abi/cpu.h | 内核与用户态共用的 Map 结构和探针计数编号 |
+| include/cpu/collector.h、src/cpu/collector.cpp | 写入观测者 PID 命名空间、读取 `/proc` 和 BPF Map、计算累计差分并输出采样结果 |
+| include/cpu/config.h、src/cpu/config.cpp | CPU 规则默认值、配置解析和校验 |
+| src/cpu/analyzer.cpp | 实时快照证据、排队事件按时间归窗、独立告警计数 |
+| src/cpu/report.cpp | 输出 CPU 明细、热点线程和统一诊断 |
 | tests/cpu_rca_smoke.cpp | 配置→挂载→基线→采样→质量门控→退出与统计 |
 | tests/cpu_runtime_smoke.cpp | 负例、跨窗、生命周期及状态机回归 |
 | scripts/check_cpu_pipeline.py | 可复现的真实负载验收与 JSON 汇总 |

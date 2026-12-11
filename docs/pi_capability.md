@@ -1,4 +1,36 @@
-# Raspberry Pi 3 BPF 能力预检报告
+# Raspberry Pi 兼容性与部署
+
+## 当前部署与验收
+
+在目标 Pi 上使用 64 位 ARM 用户空间及带可读 BTF 的内核。应用依据目标内核的 BTF 完成 CO-RE 重定位。
+确认安装 C++ 编译器、CMake、带 BPF 后端的 Clang、bpftool、pkg-config、libbpf 开发包和 Python 3。
+历史 Pi 3 的原厂内核缺少 BTF，换用支持 BTF 的内核后才完成核心实采；下面的历史记录保留原始口径。
+
+在 Pi 上检出要验收的提交，保持工作区干净，再以普通用户执行：
+
+```bash
+uname -m
+getconf LONG_BIT
+test -r /sys/kernel/btf/vmlinux
+bash scripts/deploy_pi.sh
+```
+
+脚本通过 `build_arm64.sh --core-only` 调用 `gen_vmlinux.sh`，构建 `build/pi-deployment`，
+运行 CTest，然后通过 sudo 执行 `check_daemon.py --suite pi-core`。它核对 Syscall 原生 PID/TID、自过滤、
+CPU runtime、Socket 查询、退出及清理，输出验收目录。查看目录中的 `environment.json`、`results.json`
+以及 `pi-core/` 原始记录。可按下列命令复用同一个构建目录调查失败项：
+
+```bash
+sudo python3 -B scripts/check_daemon.py --build build/pi-deployment --suite pi-core
+```
+
+Core-only 默认构建 Syscall、CPU 探针，并保留 Memory 用户态模块。手动启动时须显式关闭 Lock 和 I/O。
+x86_64 上运行 `pi-core` 可验证核心构建的入口与协议。ARM64 结论须来自 Pi 上的原生构建与实采。
+完整构建和查询说明见 [README](../README.md)。
+
+## 历史能力预检与 W4 验收
+
+以下章节保留对应内核、提交、构建步骤和实测结果。
 
 ## 1. 测试环境
 

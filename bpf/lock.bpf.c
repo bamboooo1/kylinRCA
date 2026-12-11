@@ -1,7 +1,8 @@
 #include "bpf_common.h"
-#include "lock_probe.h"
+#include "bpf_abi/lock.h"
+#include "event.h"
 
-#include <bpf/bpf_core_read.h> //自己的头文件用引号，系统或外部库的头文件用尖括号
+#include <bpf/bpf_core_read.h>
 
 /*lock_call_start 保存的是一次 futex 调用刚进入时的临时信息*/
 struct lock_call_start {
@@ -23,7 +24,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_ARRAY); //类型是数组，只有 1 个位置
     __uint(max_entries, 1); //用 __u32 类型的键 0 访问
     __type(key, __u32);
-    __type(value, struct kylinrca_lock_config); //值是"lock_probe.h"中的kylinrca_lock_config，包含目标 PID、futex 编号等。
+    __type(value, struct kylinrca_lock_config); // 用户态在挂载前写入目标 PID 和 futex 过滤条件。
 } lock_config SEC(".maps");
 
 /*lock_stats 保存运行计数*/

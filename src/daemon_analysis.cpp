@@ -1,5 +1,5 @@
 #include "daemon_analysis.h"
-#include "json_reporter.h"
+#include "syscall/report.h"
 
 #include <chrono>
 #include <utility>
@@ -36,7 +36,8 @@ DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, u
     return make_daemon_snapshot(settings.common, progress, SyscallAnalyzer{}, SyscallAnalyzer{},
                                 CpuUsageObservation{}, CpuAnalyzer(settings.cpu),
                                 LockAnalyzer(settings.lock), io_state,
-                                MemoryAnalyzer(settings.common.enable_memory, settings.memory).snapshot());
+                                MemoryAnalyzer(settings.common.enable_memory, settings.memory).snapshot(),
+                                std::nullopt);
 }
 
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
@@ -46,6 +47,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
     SyscallAnalyzer syscall_totals;
     SyscallAnalyzer syscall_window;
     SyscallAnalyzer completed_syscall_window;
+    std::optional<Diagnosis> syscall_diagnosis;
     CpuAnalyzer cpu_analysis(settings.cpu);
     auto lock_settings = settings.lock;
     lock_settings.window_ns = uint64_t{common.window_ms} * 1'000'000;
@@ -58,7 +60,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
     IoAnalyzer io_analysis(started_ns, io_settings);
     MemoryAnalyzer memory_analysis(common.enable_memory, settings.memory);
     std::vector<kylinrca_io_event> pending_io_events;
-    IoProbeHealth io_health;
+    std::optional<IoProbeHealth> io_health;
     CpuUsageObservation cpu_window;
     AnalysisProgress progress;
     progress.started_ns = started_ns;
@@ -66,16 +68,15 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
     progress.window_end_ns = started_ns;
     auto next_syscall_cleanup = std::chrono::steady_clock::now() + 60s;
 
-    // 取出本次结算产生的 I/O 报告，包括退出时不足整窗的结果。
-    const auto write_io_reports = [&] {
-        for (const auto& io_report : io_analysis.take_reports())
-            reports << JsonReporter::report_io(io_report) << '\n' << std::flush;
-    };
+    // 每次只发布一个统一报告，标准输出和 report 查询可用 snapshot_id 对应同一批结果。
     const auto publish_snapshot = [&] {
-        snapshots.publish(make_daemon_snapshot(common, progress, syscall_totals, completed_syscall_window,
+        ++progress.snapshot_id;
+        const auto published = snapshots.publish(make_daemon_snapshot(
+                          common, progress, syscall_totals, completed_syscall_window,
                           cpu_window, cpu_analysis, lock_analysis,
                           make_io_snapshot(common.enable_io, io_analysis, io_health),
-                          memory_analysis.snapshot()));
+                          memory_analysis.snapshot(), syscall_diagnosis));
+        reports << "{\"type\":\"daemon_report\",\"data\":" << published->report_json << "}\n" << std::flush;
     };
 
     while (auto message = queue.wait_pop()) {
@@ -110,18 +111,14 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                 publish_snapshot();
                 continue;
             }
-            if (tick.io) {
-                io_health = *tick.io;
-                reports << io_probe_health_json(io_health) << '\n' << std::flush;
-            }
-            if (tick.cpu) {
-                cpu_window = *tick.cpu;
-                cpu_analysis.process_usage(cpu_window);
-                reports << JsonReporter::report_cpu(cpu_analysis.diagnosis(), cpu_window.window_start_ns,
-                           cpu_window.timestamp_ns, progress.cpu_events, &cpu_analysis.config()) << std::flush;
+            io_health = tick.io;
+            if (common.enable_cpu && tick.cpu && tick.cpu->timestamp_ns > tick.cpu->window_start_ns &&
+                cpu_analysis.process_usage(*tick.cpu)) {
+                cpu_window = std::move(*tick.cpu);
                 cpu_analysis.cleanup_exited_threads(60s);
             } else if (!tick.final) {
                 cpu_window = CpuUsageObservation{};
+                cpu_analysis.invalidate_usage();
             }
             const auto now = std::chrono::steady_clock::now();
             if (common.enable_syscall && now >= next_syscall_cleanup) {
@@ -132,8 +129,13 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             progress.window_end_ns = tick.timestamp_ns;
             // 独立 Memory tick 可能在下一公共窗中发布；保留上次 Syscall 热点供它沿用。
             completed_syscall_window = std::exchange(syscall_window, SyscallAnalyzer{});
-            if (!tick.final)
+            if (!tick.final) {
                 ++progress.completed_windows;
+                if (common.enable_syscall)
+                    syscall_diagnosis = make_syscall_diagnosis(completed_syscall_window.error_burst(settings.syscall),
+                                                               settings.syscall, progress.window_start_ns,
+                                                               progress.window_end_ns);
+            }
 
             // 每轮最多各结算一个完整窗口。tick 跨过多窗时，每轮发布后再继续，避免覆盖尚未发布的结果。
             bool published = false;
@@ -147,12 +149,12 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                 if (close_lock_window) {
                     process_pending_through(pending_lock_events, lock_analysis, lock_end_ns - 1);
                     lock_analysis.advance_window(lock_end_ns);
-                    reports << JsonReporter::report_locks(lock_analysis) << std::flush;
                 }
                 if (close_io_window) {
                     process_pending_through(pending_io_events, io_analysis, io_end_ns);
                     io_analysis.advance_window(io_end_ns);
-                    write_io_reports();
+                    // daemon 直接发布分析器的最新状态；取走中间结果，避免为独立采集入口保留的队列增长。
+                    io_analysis.take_reports();
                 }
                 publish_snapshot();
                 published = true;
@@ -160,14 +162,14 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             if (tick.final) {
                 if (common.enable_lock) {
                     process_pending_through(pending_lock_events, lock_analysis, tick.timestamp_ns);
-                    if (lock_analysis.flush(tick.timestamp_ns))
-                        reports << JsonReporter::report_locks(lock_analysis) << std::flush;
+                    lock_analysis.flush(tick.timestamp_ns);
                 }
                 if (common.enable_io) {
                     process_pending_through(pending_io_events, io_analysis, tick.timestamp_ns);
                     io_analysis.flush(tick.timestamp_ns);
-                    write_io_reports();
+                    io_analysis.take_reports();
                 }
+                progress.final = true;
                 publish_snapshot();
             } else {
                 // 刚打开窗口的暂存记录先入统计，后续收到同窗记录时仍能保持原到达顺序。
@@ -180,6 +182,4 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             }
         }
     }
-    if (common.enable_syscall)
-        reports << JsonReporter::report_syscalls(syscall_totals) << std::flush;
 }

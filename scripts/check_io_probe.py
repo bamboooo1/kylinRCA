@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""W3 I/O Probe 特权集成验证。仅写入新建临时镜像关联的 loop 设备。"""
-import argparse
+"""I/O 原始探针专项，仅写入新建临时镜像关联的 loop 设备。"""
 import concurrent.futures
 import json
 import mmap
@@ -15,35 +14,23 @@ import tempfile
 import time
 
 
-def command(args):
-    p = subprocess.run(args, text=True, capture_output=True)
-    if p.returncode:
-        raise RuntimeError(f"command failed: {args}: {p.stderr}")
-    return p
+from validation_common import run, save, stop_monitor, wait_for_log
 
 
 def parse(text):
-    values = {}
-    for line in text.splitlines():
-        if line.startswith(("STAT ", "SUMMARY ")):
-            for key, value in re.findall(r"(\w+)=(\d+)", line):
-                values[key] = int(value)
-    return values
+    """读取采集结束后的健康 JSON，汇总事件计数和内核计数供专项断言使用。"""
+    report, = (json.loads(line) for line in text.splitlines() if line.startswith("{"))
+    stats = report.pop("probe")
+    return {**report, **stats}
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--probe", default="build/kylinrca_io_probe_smoke")
-    ap.add_argument("--output", default="build/io-validation")
-    args = ap.parse_args()
-    if os.geteuid() != 0:
-        ap.error("requires root for BPF and a temporary loop device")
-    probe = str(Path(args.probe).resolve())
-    output = Path(args.output).resolve()
-    output.mkdir(parents=True, exist_ok=True)
+def run_io_probe(build, output):
+    """在专用 loop 设备上核对原始事件、损失、过滤和释放，成功时返回结果。"""
+    probe = str(build / "kylinrca_probe_capture")
+    output.mkdir()
     results = []
     def io_program_ids():
-        data = json.loads(command(["bpftool", "-j", "prog", "show"]).stdout)
+        data = json.loads(run(["bpftool", "-j", "prog", "show"]))
         return sorted(p["id"] for p in data
                       if p.get("name", "").startswith("handle_io_"))
     programs_before = io_program_ids()
@@ -53,7 +40,7 @@ def main():
         image = Path(tmp) / "disk.img"
         with image.open("wb") as f:
             f.truncate(64 * 1024 * 1024)
-        loop = command(["losetup", "--find", "--show", str(image)]).stdout.strip()
+        loop = run(["losetup", "--find", "--show", str(image)])
         # 所有 dd 目标必须是本次 losetup 返回的 loop；不接受外部设备参数。
         if not re.fullmatch(r"/dev/loop\d+", loop):
             raise RuntimeError("unexpected losetup response")
@@ -64,7 +51,7 @@ def main():
             device = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
             # 新建 loop 会触发 udev/分区探测；先等待这些真实后台读结束。
             if shutil.which("udevadm"):
-                command(["udevadm", "settle", "--timeout=10"])
+                run(["udevadm", "settle", "--timeout=10"])
             time.sleep(1)
 
             def direct_io(write, count, offset=0):
@@ -90,21 +77,14 @@ def main():
                     list(pool.map(lambda i: direct_io(False, 128, i * 128), range(4)))
 
             def run_case(name, workload=None, selected=device, overflow=False):
-                with tempfile.TemporaryFile(mode="w+") as log:
+                log_path = output / f"{name}.txt"
+                with log_path.open("w") as log:
                     p = subprocess.Popen(
-                        [probe, "--seconds", "30", "--device", selected,
+                        [probe, "io", "--seconds", "30", "--device", selected,
                          "--max-print", "8"], stdout=log, stderr=log, text=True)
                     stopped = False
                     try:
-                        for _ in range(100):
-                            log.seek(0)
-                            if "READY " in log.read():
-                                break
-                            if p.poll() is not None:
-                                raise RuntimeError("probe exited before READY")
-                            time.sleep(0.05)
-                        else:
-                            raise RuntimeError("probe readiness timeout")
+                        wait_for_log(p, log_path, "READY module=io")
                         if overflow:
                             p.send_signal(signal.SIGSTOP)
                             stopped = True
@@ -129,16 +109,8 @@ def main():
                     finally:
                         if stopped:
                             p.send_signal(signal.SIGCONT)
-                        if p.poll() is None:
-                            p.send_signal(signal.SIGTERM)
-                            try:
-                                p.wait(timeout=5)
-                            except subprocess.TimeoutExpired:
-                                p.kill()
-                                p.wait()
-                        log.seek(0)
-                        text = log.read()
-                        (output / f"{name}.txt").write_text(text)
+                        stop_monitor(p)
+                text = log_path.read_text()
                 if p.returncode:
                     raise RuntimeError(f"{name}: probe exit={p.returncode}\n{text}")
                 values = parse(text)
@@ -146,10 +118,15 @@ def main():
                             "bad_timestamp", "read_fail", "pending"):
                     if values.get(key) != 0:
                         raise AssertionError(f"{name}: {key}={values.get(key)}")
+                if any(key not in values for key in (
+                    "requeued_completed", "completed_requeues", "max_requeues",
+                    "unexpected_reissue", "release_cleanup",
+                )):
+                    raise AssertionError(f"{name}: lifecycle counters are missing")
                 if values["received"] != values["emitted"]:
                     raise AssertionError(f"{name}: consumer/emitter mismatch")
                 for line in text.splitlines():
-                    if line.startswith("[IO]") and f"device={selected} " not in line:
+                    if line.startswith("[IO]") and (f"device={selected} " not in line or " pid=0 tid=0" not in line):
                         raise AssertionError(f"{name}: wrong device: {line}")
                 if name in ("idle", "filter_miss"):
                     assert values["received"] == 0, values
@@ -178,30 +155,25 @@ def main():
                 ("invalid_device", ["--device", "bad"], 2),
                 ("missing_object", ["--object", "/nonexistent/kylinrca-io.bpf.o"], 1),
             ):
-                p = subprocess.run([probe] + options, capture_output=True, text=True)
+                p = subprocess.run([probe, "io", *options], capture_output=True, text=True)
                 (output / f"{name}.txt").write_text(p.stdout + p.stderr)
                 assert p.returncode == expected, (name, p.returncode)
                 results.append({"case": name, "passed": True, "exit": p.returncode})
                 print(f"PASS {name}", flush=True)
-            p = subprocess.Popen([probe, "--seconds", "30", "--device", device,
-                                  "--max-print", "0"],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            try:
-                first = p.stdout.readline()
-                assert first.startswith("READY "), first
-                p.send_signal(signal.SIGTERM)
-                out, err = p.communicate(timeout=10)
-                assert p.returncode == 0, (p.returncode, err)
-                (output / "sigterm.txt").write_text(first + out + err)
-                results.append({"case": "sigterm", "passed": True})
-                print("PASS sigterm", flush=True)
-            finally:
-                if p.poll() is None:
-                    p.kill()
-                    p.communicate()
+            sigterm_log = output / "sigterm.txt"
+            with sigterm_log.open("w") as log:
+                p = subprocess.Popen([probe, "io", "--seconds", "30", "--device", device, "--max-print", "0"],
+                                     stdout=log, stderr=log)
+                try:
+                    wait_for_log(p, sigterm_log, "READY module=io")
+                    p.send_signal(signal.SIGTERM)
+                    assert p.wait(timeout=10) == 0, p.returncode
+                    results.append({"case": "sigterm", "passed": True})
+                finally:
+                    stop_monitor(p)
         finally:
-            command(["losetup", "--detach", loop])
-        remaining = command(["losetup", "--associated", str(image)]).stdout
+            run(["losetup", "--detach", loop])
+        remaining = run(["losetup", "--associated", str(image)])
         if remaining.strip():
             raise AssertionError("temporary loop was not detached")
 
@@ -215,13 +187,9 @@ def main():
         raise AssertionError("I/O BPF programs remain after process exit")
     results.append({"case": "resource_cleanup", "passed": True})
     print("PASS resource_cleanup", flush=True)
-    report = {"kernel": kernel,
+    report = {"passed": True, "kernel": kernel,
               "io_program_ids_before": programs_before,
               "io_program_ids_after": programs_after, "device": device, "results": results,
               "temporary_loop_detached": True}
-    (output / "results.json").write_text(json.dumps(report, indent=2))
-    print(f"Results: {output / 'results.json'}", flush=True)
-
-
-if __name__ == "__main__":
-    main()
+    save(output / "results.json", report)
+    return report

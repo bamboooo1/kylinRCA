@@ -3,6 +3,10 @@
 
 #include "daemon_snapshot.h"
 #include "event_queue.h"
+#include "io/config.h"
+#include "lock/config.h"
+#include "memory/config.h"
+#include "syscall/config.h"
 
 #include <ostream>
 
@@ -13,13 +17,14 @@ struct DaemonAnalysisSettings {
     LockAnalyzerConfig lock;
     IoAnalyzerConfig io;
     MemoryConfig memory;
+    SyscallAnalyzerConfig syscall;
 };
 
 // 启动 Socket 前生成零计数快照，保留真实模块开关；尚无窗口报告。
 DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, uint64_t started_ns);
 
 // 分析线程独占各个 Analyzer，消费队列直至关闭并排空，逐窗结算并统一发布快照。
-// 主线程停止采集后必须发送 final tick，结算 I/O 和 Lock 尾窗；reports 可为标准输出或测试流。
+// 主线程停止采集后必须发送 final tick，结算 I/O 和 Lock 尾窗；reports 接收单行统一 JSON。
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                     uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports);
 

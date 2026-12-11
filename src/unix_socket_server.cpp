@@ -1,11 +1,13 @@
 /*利用 Linux 提供的本机通信功能，
     开一个接收查询的入口，再用独立线程接收命令、读取快照、发送答案。*/
 #include "unix_socket_server.h"
+#include "diagnosis_reporter.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -135,6 +137,7 @@ void UnixSocketServer::serve()
     }
 }
 
+// 接待线程读取一条命令并持有对应的只读快照。Markdown 也通过单行 JSON 封装，避免把换行当响应边界。
 void UnixSocketServer::handle_client(int client_fd)
 {
     std::string request;
@@ -165,7 +168,14 @@ void UnixSocketServer::handle_client(int client_fd)
             payload = &captured_snapshot->top_json;
         else if (request == "report")
             payload = &captured_snapshot->report_json;
-        else {
+        else if (request == "report-markdown") {
+            std::ostringstream response;
+            response << "{\"ok\":true,\"command\":\"report-markdown\",\"data\":{\"markdown\":";
+            write_json_string(response, diagnosis_markdown(captured_snapshot->diagnosis_report));
+            response << "}}\n";
+            send_response(client_fd, response.str(), stopping_);
+            return;
+        } else {
             send_response(client_fd, "{\"ok\":false,\"error\":\"unknown_command\"}\n", stopping_);
             return;
         }

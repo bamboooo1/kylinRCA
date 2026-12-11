@@ -1,6 +1,7 @@
 #include "config_manager.h"
 
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -19,16 +20,18 @@ struct Options {
     std::string command;
     std::string socket_path = kylinrca::AppConfig{}.socket_path;
     bool help = false;
+    bool markdown = false;
 };
 
 // 参数错误或请求帮助时显示查询用法，默认路径取自 daemon 的公共配置。
 void print_usage(std::ostream& output)
 {
-    output << "用法：kylinrca_client [--socket PATH] <status|top|report>\n"
+    output << "用法：kylinrca_client [--socket PATH] <status|top|report> [--format json|markdown]\n"
            << "      kylinrca_client --help\n"
            << "  status  查看守护进程的运行状态和已启用的模块\n"
            << "  top     查看最近一个统计周期内排名靠前的系统调用、线程、锁和设备\n"
            << "  report  查看最新的分析报告\n"
+           << "  --format json|markdown  选择 report 的输出格式（默认 json）\n"
            << "  --socket PATH  指定 Unix Socket 路径（默认：" << Options{}.socket_path << "）\n";
 }
 
@@ -38,6 +41,7 @@ Options parse_options(int argc, char* argv[])
 {
     Options options;
     bool socket_specified = false;
+    bool format_specified = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -49,6 +53,14 @@ Options parse_options(int argc, char* argv[])
                 throw std::invalid_argument("--socket requires a path");
             options.socket_path = argv[i];
             socket_specified = true;
+        } else if (arg == "--format") {
+            if (format_specified || ++i == argc)
+                throw std::invalid_argument("--format requires one value and may only be specified once");
+            const std::string_view format(argv[i]);
+            if (format != "json" && format != "markdown")
+                throw std::invalid_argument("Expected json or markdown for --format");
+            options.markdown = format == "markdown";
+            format_specified = true;
         } else if (options.command.empty() && (arg == "status" || arg == "top" || arg == "report")) {
             options.command = arg;
         } else {
@@ -57,6 +69,8 @@ Options parse_options(int argc, char* argv[])
     }
     if (!options.help && options.command.empty())
         throw std::invalid_argument("Expected one of status, top, or report");
+    if (format_specified && options.command != "report")
+        throw std::invalid_argument("--format is only supported by report");
     return options;
 }
 
@@ -121,12 +135,12 @@ std::string receive_response(int fd)
         const auto newline = chunk.find('\n');
         response += chunk.substr(0, newline);
         if (newline != std::string_view::npos)
-            return response; 
+            return response;
     }
 }
 
 // 用命令行选定的路径完成一次连接和查询。限制无进展的等待时间，连接失败时给出路径和系统原因。
-std::string query_daemon(const Options& options)
+std::string query_daemon(const Options& options, const std::string& command)
 {
     sockaddr_un address{}; //创建一个用来保存 Unix Socket 地址的结构体
     address.sun_family = AF_UNIX; //告诉 Linux 这是一个本机 Unix Socket 地址。
@@ -149,13 +163,50 @@ std::string query_daemon(const Options& options)
         throw std::system_error(error, std::generic_category(), message);
     }
 
-    send_request(connection.fd, options.command);
+    send_request(connection.fd, command);
     return receive_response(connection.fd);
 }
 
+// 解码服务端 JSON 字符串，给终端还原多行 Markdown；拒绝截断、裸引号和非法控制字符。
+std::string decode_markdown(std::string_view encoded)
+{
+    std::string decoded;
+    for (std::size_t index = 0; index < encoded.size(); ++index) {
+        const auto letter = static_cast<unsigned char>(encoded[index]);
+        if (letter == '"' || letter < 0x20)
+            throw std::runtime_error("Invalid Markdown string from kylinrcad");
+        if (letter != '\\') {
+            decoded += static_cast<char>(letter);
+            continue;
+        }
+        if (++index == encoded.size())
+            throw std::runtime_error("Incomplete Markdown escape from kylinrcad");
+        switch (encoded[index]) {
+        case '"': decoded += '"'; break;
+        case '\\': decoded += '\\'; break;
+        case 'n': decoded += '\n'; break;
+        case 'r': decoded += '\r'; break;
+        case 't': decoded += '\t'; break;
+        case 'u': {
+            const auto code = encoded.substr(index + 1, 4);
+            unsigned character = 0;
+            const auto parsed = std::from_chars(code.data(), code.data() + code.size(), character, 16);
+            if (code.size() != 4 || parsed.ec != std::errc{} ||
+                parsed.ptr != code.data() + code.size() || character >= 0x20)
+                throw std::runtime_error("Invalid Markdown control character from kylinrcad");
+            decoded += static_cast<char>(character);
+            index += 4;
+            break;
+        }
+        default: throw std::runtime_error("Invalid Markdown escape from kylinrcad");
+        }
+    }
+    return decoded;
+}
+
 // 检查 daemon 发出的固定响应结构和回显命令。错误响应带上 daemon 的错误码，
-// 成功响应保留完整 JSON，快照字段和数值直接交给调用者。
-void print_response(std::string_view response, const std::string& command)
+// JSON 保留原封装，Markdown 只输出文档正文。
+void print_response(std::string_view response, const std::string& command, bool markdown)
 {
     constexpr std::string_view error_prefix = "{\"ok\":false,\"error\":\"";
     if (response.substr(0, error_prefix.size()) == error_prefix && //开头是 {"ok":false,"error":"。
@@ -172,7 +223,16 @@ void print_response(std::string_view response, const std::string& command)
         response.size() < success_prefix.size() + 2 || response.substr(response.size() - 2) != "}}")
         throw std::runtime_error("Unexpected response format from kylinrcad");
 
-    std::cout << response << '\n' << std::flush;
+    if (markdown) {
+        constexpr std::string_view field = "\"markdown\":\"";
+        const auto data = response.substr(success_prefix.size(), response.size() - success_prefix.size() - 2);
+        if (data.size() <= field.size() || data.substr(0, field.size()) != field || data.back() != '"')
+            throw std::runtime_error("Unexpected Markdown response format from kylinrcad");
+        std::cout << decode_markdown(data.substr(field.size(), data.size() - field.size() - 1));
+    } else {
+        std::cout << response << '\n';
+    }
+    std::cout << std::flush;
     if (!std::cout)
         throw std::runtime_error("Cannot write query result to standard output");
 }
@@ -195,8 +255,10 @@ int main(int argc, char* argv[])
         const auto options = parse_options(argc, argv);
         if (options.help)
             print_usage(std::cout);
-        else
-            print_response(query_daemon(options), options.command);
+        else {
+            const std::string command = options.markdown ? "report-markdown" : options.command;
+            print_response(query_daemon(options, command), command, options.markdown);
+        }
         return 0;
     } catch (const std::invalid_argument& error) {
         std::cerr << "kylinrca_client: " << error.what() << '\n';

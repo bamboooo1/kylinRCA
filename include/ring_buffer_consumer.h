@@ -15,14 +15,17 @@ public:
     bool add(bpf_object* object);
     // 主线程按给定毫秒数等待并消费内核事件；无探针时只等待，失败返回负错误码。
     int poll(int timeout_ms);
-    // 不额外等待，消费当前可读事件；在定时消息入队前及停止探针后调用。
-    void drain();
+    // 在定时消息入队前或停止探针后消费现有事件，不等待；返回处理条数或负错误码。
+    int drain();
+    // 原始事件验收在轮询线程上读取被公共协议校验拒收的累计条数。
+    uint64_t rejected() const { return rejected_; }
 
 private:
     // 由 libbpf 在接收线程中调用，将原始记录交给公共队列检查并复制。
     static int handle_event(void* context, void* data, size_t size);
 
     EventQueue& queue_;
+    uint64_t rejected_ = 0;
     std::unique_ptr<ring_buffer, decltype(&ring_buffer__free)> ring_{nullptr, ring_buffer__free};
 };
 

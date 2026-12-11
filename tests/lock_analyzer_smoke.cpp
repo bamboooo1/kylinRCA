@@ -1,6 +1,7 @@
+#include "diagnosis_reporter.h"
 /*通过可控事件检查聚合与诊断，不加载 BPF，也不依赖线程调度时机。*/
-#include "lock_analyzer.h"
-#include "json_reporter.h"
+#include "lock/analyzer.h"
+#include "lock/report.h"
 
 #include <linux/futex.h>
 
@@ -231,10 +232,19 @@ void test_flush_and_thresholds()
 /*输出四份可解析的真实报告，交给 Python 检查 JSON 类型、64 位地址及恢复证据。*/
 void print_json_fixtures()
 {
+    const auto print_window = [](const LockAnalyzer& analyzer) {
+        std::vector<Diagnosis> diagnoses;
+        append_lock_diagnoses(diagnoses, analyzer);
+        std::cout << "{\"lock\":";
+        write_lock_stats(std::cout, analyzer);
+        std::cout << ",\"diagnoses\":";
+        write_diagnoses_json(std::cout, diagnoses);
+        std::cout << "}\n";
+    };
     LockAnalyzer empty;
-    empty.advance_window(second);//用第 1 秒初始化它的统计窗口。
-    empty.flush(second + 100 * millisecond); // 用第 1 秒初始化它的统计窗口。
-    std::cout << JsonReporter::report_locks(empty); //	生成并打印第一份 JSON：没有等待记录，状态为 NORMAL。
+    empty.advance_window(second);
+    empty.flush(second + 100 * millisecond);
+    print_window(empty);
 
     LockAnalyzer analyzer;
     constexpr uint64_t address = 0xfedcba9876543210ULL; // 	定义一个固定的 64 位无符号地址数值。`constexpr` 表示编译时常量，`ULL` 表示无符号长长整数字面量。这个大数用于测试地址输出是否保持精度，不会真的访问该内存。
@@ -244,11 +254,11 @@ void print_json_fixtures()
     analyzer.process(make_event(101, 1009, 0x2000, 200 * millisecond,
         second + 500 * millisecond, -EAGAIN)); // 虽然耗时很长，但返回值不表示成功等待，因此只计入 eagain_count，不计入合格等待指标。
     analyzer.advance_window(2 * second); //	推进到第 2 秒，结算 [1秒, 2秒) 窗口。进程 101 在 address 上的 8 个等待线程满足竞争条件。
-    std::cout << JsonReporter::report_locks(analyzer);
+    print_window(analyzer);
     analyzer.advance_window(3 * second); //	推进到第 3 秒，结算下一个窗口。没有新事件，这是第一个正常空窗口，恢复计数增加到 1。
-    std::cout << JsonReporter::report_locks(analyzer);
+    print_window(analyzer);
     analyzer.advance_window(4 * second); //	推进到第 4 秒。又经过一个空窗口，连续两个正常窗口，解除告警。
-    std::cout << JsonReporter::report_locks(analyzer);
+    print_window(analyzer);
 }
 
 }

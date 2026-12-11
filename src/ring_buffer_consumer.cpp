@@ -12,8 +12,8 @@ bool RingBufferConsumer::add(bpf_object* object)
         return false;
 
     if (ring_) //如果已经有接收器，就把这个缓冲区加进去。
-        return ring_buffer__add(ring_.get(), fd, handle_event, &queue_) == 0;
-    ring_.reset(ring_buffer__new(fd, handle_event, &queue_, nullptr));
+        return ring_buffer__add(ring_.get(), fd, handle_event, this) == 0;
+    ring_.reset(ring_buffer__new(fd, handle_event, this, nullptr));
     return bool(ring_);
 }
 
@@ -26,16 +26,17 @@ int RingBufferConsumer::poll(int timeout_ms)
 }
 
 // 主动消费已经可读的事件，使窗口推进或退出前尽量先处理已有记录；本函数不等待新事件。
-void RingBufferConsumer::drain()
+int RingBufferConsumer::drain()
 {
     // 回调即使拒收格式不合法的事件也返回零，避免单条坏记录中断整次接收。
-    if (ring_)
-        ring_buffer__consume(ring_.get());
+    return ring_ ? ring_buffer__consume(ring_.get()) : 0;
 }
 
-// 将回调上下文还原为队列，把当前数据交给其校验和复制；返回零让接收过程继续。
+// 将当前数据交给队列校验和复制。拒收计数由接收线程更新，返回零继续处理下一条。
 int RingBufferConsumer::handle_event(void* context, void* data, size_t size)
 {
-    static_cast<EventQueue*>(context)->push_record(data, size);
+    auto& consumer = *static_cast<RingBufferConsumer*>(context);
+    if (!consumer.queue_.push_record(data, size))
+        ++consumer.rejected_;
     return 0;
 }

@@ -1,5 +1,7 @@
 # W3 四模块整合验收
 
+本文中的命令对应 W3 基线。现行统一验收见 [daemon 验收说明](daemon_socket.md#提交前完整验证)。
+
 任务：[#28](https://github.com/bamboooo1/kylinRCA/issues/28)。日期：2026-11-21，Asia/Shanghai。
 
 在已合入 Lock、I/O 及各自场景的同一份代码上，重新构建并依次验证 Syscall、CPU、Lock、I/O。

@@ -16,7 +16,7 @@
   [#28](https://github.com/bamboooo1/kylinRCA/issues/28) 的四模块集成仍应分别保留验证记录。
 
 PDF 将统一 daemon 安排在 W4、统一 RCA Engine 安排在 W5，因此这里提供独立的
-`LockAnalyzer` 和 `JsonReporter::report_locks()`，复用现有采集入口运行分析。
+`LockAnalyzer` 和 `lock/report.h`，复用现有采集入口运行分析。
 `kylinrca_lock_analysis` 静态库可供后续 daemon 直接链接。
 
 ## 数据链与解决思路
@@ -27,7 +27,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
     -> lock_probe_test.cpp：事件格式检查和原始输出
     -> LockAnalyzer::process()：校验、归窗、按 PID + lock_addr 聚合
     -> advance_window()：选择主要对象、触发或恢复诊断
-    -> JsonReporter::report_locks()：逐行 JSON
+    -> write_lock_stats() 和 append_lock_diagnoses()：逐行 JSON
 ```
 
 实现分为四步：
@@ -38,7 +38,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
    累计、平均和最大耗时。报告只保留最近结算窗口，不累计保存所有历史地址。
 3. 对每个对象应用线程数、平均耗时和最大耗时门槛，从满足规则的对象中选择累计
    等待耗时最大的一个作为主要竞争对象。相同时按 PID、地址排序，保证输出稳定。
-4. 每个窗口重新判断。连续正常或空窗口达到恢复要求后输出 `NORMAL`，防止一次
+4. 每个窗口重新判断。连续正常或空窗口达到恢复要求后撤下告警，防止一次
    竞争永久留在告警中。退出时排空 RingBuffer，并结算不足一个完整窗口的尾部事件。
 
 ## 统计口径与默认规则
@@ -77,7 +77,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
 
 `waiting_threads` 表示窗口内发生过合格等待的不同线程数，不表示同时阻塞线程数。
 当前协议只在等待结束时发事件，不能判断尚未结束的阻塞，也不能给出锁持有者。
-`NORMAL` 表示窗口证据未满足本规则。
+`diagnoses` 未包含 `LOCK_CONTENTION` 时，当前没有已确认的锁告警。
 
 ## 窗口与恢复
 
@@ -87,9 +87,8 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
   归入结束窗口，不按占用比例拆分，因此 `total_wait_ns` 也不是窗口内的阻塞占比。
 - 同一未结算窗口内允许事件乱序。已经结算窗口的迟到事件不回写，计入
   `late_events`；无效格式或不可能的时间区间计入 `rejected_events`。
-- 恢复观察期间仍可能输出 `LOCK_CONTENTION`，此时 `diagnosis.recovery_windows`
-  大于 0。`diagnosis.evidence_window_start_ns/end_ns` 保留触发时的区间，
-  不把旧证据标为当前窗口的数据。
+- 恢复观察期间保留 `LOCK_CONTENTION`，条目中的 `evidence.recovery_windows` 大于 0。
+  条目的 `window.start_ns` 和 `window.end_ns` 仍指向最近一次符合异常条件的窗口。
 - 连续两个正常完整窗口后，旧诊断及其对象清空；新异常会取消恢复计数。
 - `flush()` 用于退出阶段的最终结算；再次开始采集前应 `reset()` 或重新构造分析器。
 
@@ -111,6 +110,8 @@ JSON 测试实际调用 C++ Reporter，再用 Python 标准解析器检查字段
 以下真实 BPF 采集由开发者在终端执行，结果通过保存的日志交叉核对。
 
 ## 2026-11-19 真实采集结果
+
+下表沿用当时记录中的 `NORMAL`。现行接口用空告警数组表示恢复后的状态。
 
 | 检查项 | 竞争场景 | 无竞争对照 |
 | --- | --- | --- |
@@ -163,31 +164,15 @@ JSON 测试实际调用 C++ Reporter，再用 Python 标准解析器检查字段
 终端二将 `12345` 替换为实际 PID：
 
 ```bash
-sudo ./build/kylinrca_lock_probe_smoke --pid 12345 --duration 10 --analyze \
+sudo ./build/kylinrca_probe_capture lock --pid 12345 --seconds 10 --replay-lock \
   | tee /tmp/kylinrca-lock-rca.log
 ```
 
 看到 `[LOCK PROBE] ready` 后，在终端一按回车。程序保留原始 `[LOCK]` 记录，
-同时每个结算窗口输出一行 `lock_summary` JSON，关键字段示意如下：
+停采后复用正式 worker 回放本轮原始事件和 tick，每个结算窗口输出一行 `daemon_report`，
+其中 `data.lock` 提供当窗统计，`data.diagnoses` 使用统一格式。
 
-```json
-{
-  "type": "lock_summary",
-  "diagnosis": {
-    "type": "LOCK_CONTENTION",
-    "pid": 12345,
-    "lock_addr": "0x7f1234567000",
-    "waiting_threads": 8,
-    "avg_wait_ns": 103000000,
-    "max_wait_ns": 108000000
-  }
-}
-```
-
-示例数值仅说明格式，不是本次实采结果。负载结束后，保持采集约 3 秒，观察恢复为
-`NORMAL`。诊断是窗口报告，不能只读取日志最后一行判断是否曾经触发。
-
-可提取报告查看状态与对象变化：
+负载结束后保持采集约 3 秒，观察对应条目撤下。以下命令逐窗查看告警与空窗。
 
 ```bash
 python3 - <<'PY'
@@ -195,17 +180,14 @@ import json
 from pathlib import Path
 for line in Path('/tmp/kylinrca-lock-rca.log').read_text().splitlines():
     if line.startswith('{'):
-        report = json.loads(line)
-        diagnosis = report['diagnosis']
-        print(report['window_end_ns'], diagnosis['type'], diagnosis['pid'],
-              diagnosis['lock_addr'], diagnosis['waiting_threads'])
+        frame = json.loads(line)["data"]
+        print(frame['lock']['window_end_ns'], frame['diagnoses'])
 PY
 ```
 
 重新启动 `--scenario uncontended`，对新 PID 重复采集，检查没有持续竞争诊断。
 同时核对原始事件、工作线程 TID、锁对象范围及 probe 丢失/错误计数。
-保留 #21 的 `scripts/check_mutex_probe.py` 采集验收；其默认运行方式不启用分析，
-不能替代 #22 的诊断验收。
+统一 `--suite lock` 同时核对精确 futex、pthread 原始事件及诊断恢复。
 
 #23 的 `scripts/check_lock_rca.py` 已提供多轮自动复现，核对目标竞争地址、JSON 指标、
 正常对照和停止负载后的恢复。运行步骤与结果位置见

@@ -1,5 +1,7 @@
 # W4 #40：I/O 接入统一 daemon
 
+本文保留当时的报告格式和实测结果。现行字段见 [daemon 查询协议](daemon_socket.md#report)。
+
 当前分支基于 main 的 d63ee5e（PR #47），对应
 [Issue #40](https://github.com/bamboooo1/kylinRCA/issues/40)。
 2026-11-26 按 Lock 的组织方式调整：daemon 直接调用 IoAnalyzer，

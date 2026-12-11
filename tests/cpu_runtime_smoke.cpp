@@ -1,5 +1,5 @@
-#include "cpu_runtime_sampler.h"
-#include "cpu_analyzer.h"
+#include "cpu/collector.h"
+#include "cpu/analyzer.h"
 #include <cassert>
 #include <iostream>
 

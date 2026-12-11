@@ -1,5 +1,7 @@
 # pthread_mutex 竞争采集验证
 
+下文的旧采集命令保留为历史步骤。现行 futex、pthread 竞争与无竞争对照使用 `sudo python3 scripts/check_daemon.py --suite lock`。
+
 该验证对应 Issue #21 的真实竞争采集要求。程序直接调用 `pthread_mutex_lock()` /
 `pthread_mutex_unlock()`，不直接调用 futex，也不修改互斥锁的内部字段。
 

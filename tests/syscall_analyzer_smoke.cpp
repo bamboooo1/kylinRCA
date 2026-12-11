@@ -1,4 +1,4 @@
-#include "syscall_analyzer.h"
+#include "syscall/analyzer.h"
 
 #include <iostream>
 #include <sys/syscall.h>

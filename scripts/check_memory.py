@@ -6,12 +6,13 @@ import json
 from pathlib import Path
 import resource
 import signal
+from statistics import median
 import subprocess
 import sys
 import tempfile
 import time
 
-from check_io_analyzer import require, save, stop_monitor
+from validation_common import read_daemon_reports, require, save, start_daemon, stop_monitor
 
 
 MIB = 1024 * 1024
@@ -62,12 +63,20 @@ def run_validation(args, output):
     socket_path = output / "daemon.sock"
     try:
         load_bytes = args.load_mib * MIB
-        total_kib, available_kib = available_memory(load_bytes)
         _, hard_limit = resource.getrlimit(resource.RLIMIT_AS)
         require(hard_limit == resource.RLIM_INFINITY or hard_limit >= load_bytes + 64 * MIB,
                 "当前 RLIMIT_AS 不足以运行验证负载")
-        trigger = (available_kib - load_bytes / 1024 / 2) / total_kib * 100
-        recovery = (available_kib - load_bytes / 1024 / 4) / total_kib * 100
+        total_kib, available_kib = available_memory(load_bytes)
+        baseline_samples_kib = [available_kib]
+        for _ in range(4):
+            time.sleep(0.25)
+            _, available_kib = available_memory(load_bytes)
+            baseline_samples_kib.append(available_kib)
+        baseline_kib = median(baseline_samples_kib)
+        load_kib = load_bytes // 1024
+        # 把原有四分之一负载宽度的滞回区间放到预期降幅的中间，为启动开销和停载后的系统波动留余量。
+        trigger = round((baseline_kib - 5 * load_kib / 8) / total_kib * 100, 9)
+        recovery = round((baseline_kib - 3 * load_kib / 8) / total_kib * 100, 9)
         common = output / "daemon.conf"
         modules = dict.fromkeys(("syscall", "cpu", "lock", "io"), args.with_probes)
         modules["memory"] = True
@@ -76,29 +85,30 @@ def run_validation(args, output):
         rules = output / "memory.conf"
         rules.write_text(f"sample_interval_ms=250\navailable_trigger_percent={trigger:.9f}\n"
                          f"available_recovery_percent={recovery:.9f}\noom_available_percent=0\n")
-        daemon_command = [str(args.build / "kylinrcad"), "--config", str(common), "--memory-config", str(rules)]
+        daemon_options = ("--memory-config", str(rules))
+        daemon_command = [str(args.build / "kylinrcad"), "--config", str(common), *daemon_options]
         cli = [str(args.build / "kylinrca_client"), "--socket", str(socket_path)]
         load_command = [sys.executable, "-c", WORKLOAD, str(load_bytes)]
         result.update(daemon_command=daemon_command, cli=cli, workload_command=load_command,
-                      load_mib=args.load_mib, trigger_percent=trigger, recovery_percent=recovery)
+                      load_mib=args.load_mib, baseline_samples_kib=baseline_samples_kib,
+                      baseline_available_kib=baseline_kib, trigger_percent=trigger, recovery_percent=recovery)
 
-        log_path = output / "daemon.log"
-        with (output / "daemon.json").open("w") as reports, log_path.open("w") as log:
-            daemon = subprocess.Popen(daemon_command, stdout=reports, stderr=log)
-        deadline = time.monotonic() + 10
-        # bind 会先创建路径，Ready 才表示 listen 和分析线程均已启动。
-        while "[daemon] Ready" not in log_path.read_text():
-            require(daemon.poll() is None, f"daemon 启动失败，见 {log_path}")
-            require(time.monotonic() < deadline, "等待 Socket 超时")
-            time.sleep(0.02)
+        daemon = start_daemon(args.build, output, options=daemon_options)
 
         samples = set()
         query_count = 0
+
+        def memory_diagnoses(frame):
+            """五模块联合实采时只检查本场景负责的 Memory 告警。"""
+            return [row for row in frame["report"]["diagnoses"] if row["type"].startswith("MEMORY_")]
+
         with (output / "queries.jsonl").open("w", buffering=1) as queries:
-            def wait_for_phase(name, matches):
-                """持续查询到阶段谓词成立。三个响应可能跨快照，使用时间戳确认所用窗口。"""
+            def wait_for_phase(name, matches, sample_after_ns=0):
+                """等待同批响应满足阶段条件，超时时记录状态与有效样本范围供定位。"""
                 nonlocal query_count
                 until = time.monotonic() + 8
+                available_by_sample_ns = {}
+                sampling_states = set()
                 while time.monotonic() < until:
                     frame = {}
                     for command in ("status", "top", "report"):
@@ -109,20 +119,42 @@ def run_validation(args, output):
                         query_count += 1
                     status = frame["status"]
                     require(status["modules"] == modules, "daemon 模块状态与测试配置不符")
-                    sample = status["memory"]["sample"]
+                    memory = status["memory"]
+                    sampling_states.add(memory["state"])
+                    sample = memory["sample"]
                     if sample:
                         samples.add(sample["end_ns"])
+                        # 恢复阶段忽略负载退出前的最后一份快照，避免把旧读数算作恢复证据。
+                        if memory["state"] == "ok" and sample["end_ns"] > sample_after_ns:
+                            available_by_sample_ns[sample["end_ns"]] = sample["mem_available_percent"]
                     # 只用同一份快照核对状态、热点与报告，避免恰好跨过一个采样点。
-                    if len({reply["updated_ns"] for reply in frame.values()}) == 1 and matches(frame):
-                        return frame
+                    if len({reply["snapshot_id"] for reply in frame.values()}) == 1 and matches(frame):
+                        markdown = subprocess.check_output([*cli, "report", "--format", "markdown"],
+                                                           text=True, timeout=4)
+                        query_count += 1
+                        snapshot_id = frame["report"]["snapshot_id"]
+                        if f"**Snapshot ID** {snapshot_id}\n" in markdown:
+                            require(all(f"\n## {row['type']}\n" in markdown
+                                        for row in frame["report"]["diagnoses"]),
+                                    "Markdown 遗漏统一快照中的告警")
+                            (output / f"{name}.md").write_text(markdown)
+                            return frame
                     time.sleep(0.04)
+                available_percent = available_by_sample_ns.values()
+                result["phase_timeout"] = {
+                    "phase": name,
+                    "sampling_states": sorted(sampling_states),
+                    "valid_samples": len(available_by_sample_ns),
+                    "min_available_percent": min(available_percent, default=None),
+                    "max_available_percent": max(available_percent, default=None),
+                }
                 raise RuntimeError(f"等待 {name} 超时，见 {output / 'queries.jsonl'}")
 
             def idle_is_healthy(frame):
                 """空闲期至少观察三个独立样本，健康快照需要可用率高于恢复线。"""
                 memory = frame["status"]["memory"]
                 return (len(samples) >= 3 and memory["state"] == "ok" and
-                        memory["sample"]["mem_available_percent"] >= recovery and not frame["report"]["diagnoses"])
+                        memory["sample"]["mem_available_percent"] >= recovery and not memory_diagnoses(frame))
 
             idle = wait_for_phase("idle", idle_is_healthy)
             result["idle"] = idle["status"]["memory"]["sample"]
@@ -141,7 +173,7 @@ def run_validation(args, output):
                     diagnosis["type"] == "MEMORY_PRESSURE" and diagnosis["target"] == {"kind": "system"} and
                     diagnosis["window"]["end_ns"] > result["idle"]["end_ns"] and
                     diagnosis["evidence"]["mem_available_percent"] <= trigger + 1e-9
-                    for diagnosis in frame["report"]["diagnoses"]
+                    for diagnosis in memory_diagnoses(frame)
                 )
 
             loaded = wait_for_phase("load", load_is_reported)
@@ -151,13 +183,14 @@ def run_validation(args, output):
                                           if item["pid"] == workload.pid)
             stop_monitor(workload)
             released_ns = time.monotonic_ns()
+
             def load_is_recovered(frame):
                 """恢复需要停止负载后的新鲜有效样本，且报告中的告警已撤下。"""
                 memory = frame["status"]["memory"]
                 return (memory["state"] == "ok" and memory["sample"]["end_ns"] > released_ns and
-                        memory["sample"]["mem_available_percent"] >= recovery and not frame["report"]["diagnoses"])
+                        memory["sample"]["mem_available_percent"] >= recovery and not memory_diagnoses(frame))
 
-            recovered = wait_for_phase("recovered", load_is_recovered)
+            recovered = wait_for_phase("recovered", load_is_recovered, sample_after_ns=released_ns)
             result.update(recovered=recovered["status"]["memory"]["sample"],
                           cli_queries=query_count, distinct_memory_samples=len(samples))
 
@@ -167,6 +200,10 @@ def run_validation(args, output):
         result["shutdown_ms"] = round((time.monotonic() - stopped_at) * 1000)
         result["socket_removed"] = not socket_path.exists()
         require(result["daemon_exit"] == 0 and result["socket_removed"], "daemon 退出或 Socket 清理失败")
+        reports = read_daemon_reports(output / "daemon.json")
+        require(reports and reports[-1]["final"] and not any(row["final"] for row in reports[:-1]),
+                "未取得唯一的最终统一报告")
+        result["reports"] = len(reports)
         result["passed"] = True
     except BaseException as error:
         result["error"] = f"{type(error).__name__}: {error}"

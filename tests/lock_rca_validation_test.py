@@ -52,22 +52,22 @@ def fixture(scenario="contention", split=False):
         busy = scenario == "contention" and window <= (2 if split else 1)
         current = stats(tids) if busy else None
         if busy:
-            active = dict(type="LOCK_CONTENTION", pid=100, lock_addr="0x1004",
-                          evidence_window_start_ns=window * 1_000_000_000,
-                          evidence_window_end_ns=(window + 1) * 1_000_000_000,
-                          recovery_windows=0, **current)
-        elif active and active["recovery_windows"] == 0:
-            active = dict(active, recovery_windows=1)
+            active = {
+                "type": "LOCK_CONTENTION",
+                "target": {"kind": "lock", "pid": 100, "lock_addr": "0x1004"},
+                "window": {"start_ns": window * 1_000_000_000, "end_ns": (window + 1) * 1_000_000_000},
+                "confidence": "high",
+                "evidence": {**current, "recovery_windows": 0},
+            }
+        elif active and active["evidence"]["recovery_windows"] == 0:
+            active["evidence"]["recovery_windows"] = 1
         else:
             active = None
-        diagnosis = copy.deepcopy(active) if active else dict(
-            type="NORMAL", pid=0, lock_addr="0x0", evidence_window_start_ns=0,
-            evidence_window_end_ns=0, recovery_windows=0, **stats())
-        reports.append(dict(type="lock_summary", wait_metric="completed_futex_wait_ns",
+        reports.append(dict(wait_metric="completed_futex_wait_ns",
                             window_start_ns=window * 1_000_000_000,
                             window_end_ns=(window + 1) * 1_000_000_000,
                             received_events=len(events), rejected_events=0, late_events=0,
-                            thresholds=thresholds.copy(), diagnosis=diagnosis,
+                            thresholds=thresholds.copy(), diagnoses=[copy.deepcopy(active)] if active else [],
                             processes=[dict(pid=100, locks=[dict(lock_addr="0x1004", **current)])]
                             if current else []))
     return [scenario, ready, workers, summary, events, counters, reports]
@@ -91,7 +91,10 @@ def processes(case, target_pid="100"):
     probe.finished.wait.return_value = False
     probe.lines = [f"[LOCK PROBE] ready target_pid={target_pid}\n"]
     probe.lines += [line("[LOCK]", row) for row in case[4]]
-    probe.lines += [json.dumps(report) + "\n" for report in case[6]]
+    for report in case[6]:
+        window = {key: value for key, value in report.items() if key != "diagnoses"}
+        probe.lines.append(json.dumps({"type": "daemon_report",
+                                      "data": {"lock": window, "diagnoses": report["diagnoses"]}}) + "\n")
     probe.lines.append(line("[LOCK PROBE]", case[5]))
     return workload, probe
 
@@ -128,12 +131,12 @@ class LockRcaValidationTest(unittest.TestCase):
         self.assertEqual(result["matched_events"], 8)
 
     def test_mismatched_metrics_or_thread_identity_fail(self):
-        for change in (lambda d: d.update(avg_wait_ns=1),
-                       lambda d: d.update(lock_addr="0x9000"),
-                       lambda d: d.update(waiting_tids=list(range(201, 209)))):
+        for change in (lambda d: d["evidence"].update(avg_wait_ns=1),
+                       lambda d: d["target"].update(lock_addr="0x9000"),
+                       lambda d: d["evidence"].update(waiting_tids=list(range(201, 209)))):
             with self.subTest(change=change):
                 case = fixture()
-                change(case[6][0]["diagnosis"])
+                change(case[6][0]["diagnoses"][0])
                 self.assertFalse(evaluate_case(*case)["passed"])
 
     def test_window_statistics_must_match_raw_records(self):
@@ -157,15 +160,15 @@ class LockRcaValidationTest(unittest.TestCase):
 
     def test_control_false_alarm_fails(self):
         case = fixture("uncontended")
-        case[6][0]["diagnosis"].update(type="LOCK_CONTENTION", pid=100, lock_addr="0x1000")
+        case[6][0]["diagnoses"] = fixture()[6][0]["diagnoses"]
         self.assertFalse(evaluate_case(*case)["passed"])
 
     def test_stale_or_relabelled_recovery_evidence_fails(self):
         case = fixture()
-        case[6][1]["diagnosis"]["evidence_window_end_ns"] = 3_000_000_000
+        case[6][1]["diagnoses"][0]["window"]["end_ns"] = 3_000_000_000
         self.assertFalse(evaluate_case(*case)["passed"])
         case = fixture()
-        case[6][-1]["diagnosis"] = copy.deepcopy(case[6][1]["diagnosis"])
+        case[6][-1]["diagnoses"] = copy.deepcopy(case[6][1]["diagnoses"])
         self.assertFalse(evaluate_case(*case)["passed"])
 
     def test_no_recovery_report_fails(self):
@@ -203,7 +206,7 @@ class LockRcaValidationTest(unittest.TestCase):
             parse_probe(["{broken JSON\n"])
         case = fixture()
         case[6] = []
-        with self.assertRaisesRegex(ValueError, "No lock_summary"):
+        with self.assertRaisesRegex(ValueError, "No Lock window"):
             evaluate_case(*case)
 
     def test_runner_passes_actual_child_pid_and_saves_artifacts(self):
@@ -221,7 +224,7 @@ class LockRcaValidationTest(unittest.TestCase):
             self.assertEqual(order, ["probe_ready", "release"])
             command = factory.call_args_list[1].args[0]
             self.assertEqual(command[command.index("--pid") + 1], "100")
-            self.assertIn("--analyze", command)
+            self.assertIn("--replay-lock", command)
             probe.finished.wait.assert_called_once_with(4)
             probe.process.send_signal.assert_called_once_with(signal.SIGINT)
             self.assertTrue(json.loads((output / "result.json").read_text())["passed"])
@@ -279,7 +282,7 @@ class LockRcaValidationTest(unittest.TestCase):
     def test_main_preserves_previous_runs_and_returns_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("kylinrca_lock_test", "kylinrca_lock_probe_smoke", "lock.bpf.o"):
+            for name in ("kylinrca_lock_test", "kylinrca_probe_capture", "lock.bpf.o"):
                 (root / name).touch()
             argv = ["check_lock_rca.py", "--rounds", "1", "--build-dir", directory,
                     "--output-dir", str(root / "results")]

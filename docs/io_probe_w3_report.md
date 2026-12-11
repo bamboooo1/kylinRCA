@@ -1,5 +1,7 @@
 # W3 B 的第一个任务：Block I/O Probe 实现与验证报告
 
+下文命令为历史记录。现行原始 I/O 专项为 `sudo python3 scripts/check_daemon.py --suite io-probe`。
+
 > 本文保留首次验收时的历史口径。2026-11-18 已修复 requeue 后重置时间与长度的问题；当前实现、计数器及验证限制见 [Review 修复报告](io_requeue_review_fix.md)。下文“最近一次 issue”和“requeue 删除记录”不再描述当前代码。
 
 日期：2026-11-16（Asia/Shanghai）  

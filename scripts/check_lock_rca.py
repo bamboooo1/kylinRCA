@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from check_mutex_probe import CapturedProcess, evaluate, fields
+from mutex_validation import evaluate
+from validation_common import CapturedProcess, fields, save
 
 
 # 使用 #22 的默认规则，验收时不降低阈值。
@@ -69,10 +70,18 @@ def parse_probe(lines):
         if line.startswith("[LOCK]"):
             events.append(fields(line))
         elif line.startswith("{"):
-            report = json.loads(line)
-            if not isinstance(report, dict) or report.get("type") != "lock_summary":
+            frame = json.loads(line)
+            report = frame.get("data", {}) if isinstance(frame, dict) else {}
+            if (not isinstance(frame, dict) or frame.get("type") != "daemon_report"
+                    or not isinstance(report, dict) or not isinstance(report.get("lock"), dict)
+                    or not isinstance(report.get("diagnoses"), list)):
                 raise ValueError("Unexpected JSON report type")
-            reports.append(report)
+            lock = report["lock"]
+            if (report.get("final") and reports and
+                    reports[-1] == {**lock, "diagnoses": report["diagnoses"]}):
+                # 退出时没有尾窗可结算，最终报告可能沿用上次已发布的相同窗口。
+                continue
+            reports.append({**lock, "diagnoses": report["diagnoses"]})
         elif line.startswith("[LOCK PROBE]") and "ready" not in line:
             counters.update({key: int(value) for key, value in fields(line).items()})
     return events, reports, counters
@@ -98,7 +107,7 @@ def report_stats(report, pid):
 def evaluate_reports(scenario, ready, workers, events, reports):
     """逐窗口核对统计、主要对象和恢复状态。"""
     if not reports:
-        raise ValueError("No lock_summary JSON; check --analyze and probe logs")
+        raise ValueError("No Lock window JSON; check --analyze and probe logs")
     pid = int(ready["pid"])
     base = int(ready["mutex_addr"], 0)
     size = int(ready["mutex_size"])
@@ -161,17 +170,14 @@ def evaluate_reports(scenario, ready, workers, events, reports):
                 active = None
                 recovered = True
 
-        diagnosis = report["diagnosis"]
-        expected_diagnosis = dict(
-            type="LOCK_CONTENTION" if active else "NORMAL",
-            pid=pid if active else 0,
-            lock_addr=hex(active["address"]) if active else "0x0",
-            evidence_window_start_ns=active["start"] if active else 0,
-            evidence_window_end_ns=active["end"] if active else 0,
-            recovery_windows=normal_windows if active else 0,
-            **(active["stats"] if active else empty_stats()),
-        )
-        if any(diagnosis[key] != value for key, value in expected_diagnosis.items()):
+        expected_diagnoses = [{
+            "type": "LOCK_CONTENTION",
+            "target": {"kind": "lock", "pid": pid, "lock_addr": hex(active["address"])},
+            "window": {"start_ns": active["start"], "end_ns": active["end"]},
+            "confidence": "high",
+            "evidence": {**active["stats"], "recovery_windows": normal_windows},
+        }] if active else []
+        if report["diagnoses"] != expected_diagnoses:
             errors.append(f"window {index}: diagnosis or recovery evidence was incorrect")
 
     if received != len(events):
@@ -181,8 +187,8 @@ def evaluate_reports(scenario, ready, workers, events, reports):
     if scenario == "uncontended" and alerts:
         errors.append("uncontended scenario triggered an alert")
     # 两种场景都需要保留负载结束后的正常空窗口。
-    if len(reports) < 3 or reports[-1]["processes"] or reports[-1]["diagnosis"]["type"] != "NORMAL":
-        errors.append("missing idle NORMAL report after the workload")
+    if len(reports) < 3 or reports[-1]["processes"] or reports[-1]["diagnoses"]:
+        errors.append("missing idle report without diagnoses after the workload")
     return dict(errors=errors, window_count=len(reports), alert_windows=alerts,
                 recovery_observed=recovered, thresholds=THRESHOLDS.copy())
 
@@ -214,9 +220,8 @@ def run_case(options, scenario, output_dir):
             raise ValueError("Workload PID did not match the observer namespace")
         if int(ready["threads"]) != options.threads or int(ready["hold_ms"]) != options.hold_ms:
             raise ValueError("Workload parameters did not match the requested configuration")
-        probe_command = [str(options.build_dir / "kylinrca_lock_probe_smoke"),
-                         "--pid", str(workload.process.pid), "--duration", "30", "--analyze",
-                         "--object", str(options.build_dir / "lock.bpf.o")]
+        probe_command = [str(options.build_dir / "kylinrca_probe_capture"), "lock",
+                         "--pid", str(workload.process.pid), "--seconds", "30", "--replay-lock"]
         report["probe_command"] = probe_command
         probe = CapturedProcess(probe_command, "[LOCK PROBE] ready")
         if int(probe.wait_ready()["target_pid"]) != workload.process.pid:
@@ -257,7 +262,7 @@ def run_case(options, scenario, output_dir):
             (output_dir / "reports.jsonl").write_text(
                 "".join(line for line in probe.lines if line.startswith("{")))
         report.update(kernel=platform.release(), architecture=platform.machine())
-        (output_dir / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+        save(output_dir / "result.json", report)
     return report
 
 
@@ -265,7 +270,8 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=("both", "contention", "uncontended"), default="both")
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--rounds", type=int, default=3,
+                        help="每个选定的 mutex 场景重复的轮数（默认 3）")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--hold-ms", type=int, default=100)
     parser.add_argument("--build-dir", type=Path, default=root / "build")
@@ -274,7 +280,7 @@ def main():
     if not 1 <= options.rounds <= 20 or not 8 <= options.threads <= 64 or not 100 <= options.hold_ms <= 1000:
         parser.error("rounds must be 1..20, threads 8..64, hold-ms 100..1000")
     options.build_dir = options.build_dir.resolve()
-    for name in ("kylinrca_lock_test", "kylinrca_lock_probe_smoke", "lock.bpf.o"):
+    for name in ("kylinrca_lock_test", "kylinrca_probe_capture", "lock.bpf.o"):
         if not (options.build_dir / name).is_file():
             parser.error(f"Missing {name}; build the project first")
     options.output_dir.mkdir(parents=True, exist_ok=True)
@@ -297,7 +303,7 @@ def main():
     result["interrupted"] = interrupted
     result["passed"] = (not interrupted and len(result["cases"]) == options.rounds * len(scenarios)
                         and all(case["passed"] for case in result["cases"]))
-    (run_dir / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    save(run_dir / "results.json", result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 130 if interrupted else (0 if result["passed"] else 1)
 

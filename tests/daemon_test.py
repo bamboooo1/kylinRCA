@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import subprocess
@@ -16,12 +17,31 @@ FIXTURE = sys.argv.pop(1)
 DAEMON = sys.argv.pop(1)
 CLIENT = sys.argv.pop(1)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_daemon import QueryRecorder, check_protocol
+from check_daemon import SYSCALL_FAILURE_WORKLOAD, QueryRecorder, check_protocol
 
 
 def run_client(*args):
     """运行一次客户端并返回标准输出、标准错误和退出码。挂起时由测试超时报告失败。"""
     return subprocess.run([CLIENT, *args], text=True, capture_output=True, timeout=5)
+
+
+def markdown_diagnoses(markdown):
+    """从可读报告逐项取出对象和标量字段，核对两种输出的数值和类型一致。"""
+    diagnoses = []
+    for section in markdown.split("\n## ")[1:]:
+        lines = section.splitlines()
+        target = re.findall(r"`([^`]+)`", lines[2])
+        start_ns, end_ns = map(int, re.findall(r"\d+", lines[3]))
+        identity = (field.split("=", 1) for field in target[1:])
+        evidence = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \|$", section, re.MULTILINE)
+        diagnoses.append({
+            "type": lines[0],
+            "target": {"kind": target[0], **{name: json.loads(value) for name, value in identity}},
+            "window": {"start_ns": start_ns, "end_ns": end_ns},
+            "confidence": lines[4].split()[-1],
+            "evidence": {name: json.loads(value) for name, value in evidence},
+        })
+    return diagnoses
 
 
 class DaemonQueryTest(unittest.TestCase):
@@ -121,17 +141,17 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(top_data["lock"]["items"][0]["total_wait_ns"], 120_000_000)
 
         report_data = self.query("report")["data"]
-        reported_processes = report_data["syscall"]["summary"]["processes"]
+        reported_processes = report_data["syscall"]["processes"]
         self.assertIn(9999, [entry["pid"] for entry in reported_processes])
-        self.assertEqual(report_data["cpu"]["diagnosis"]["culprit_tid"], 201)
+        self.assertEqual(report_data["cpu"]["system_usage_percent"], 90)
         self.assertEqual(report_data["cpu"]["thresholds"]["high_usage_threshold_percent"], 80.5)
-        self.assertTrue(report_data["io"]["enabled"])
-        self.assertEqual(report_data["io"]["received"], 2)
-        self.assertEqual(report_data["io"]["bytes"], 8192)
-        self.assertEqual(report_data["io"]["probe"]["pending"], 2)
+        self.assertTrue(status_response["data"]["modules"]["io"])
+        self.assertEqual(status_response["data"]["io"]["received"], 2)
+        self.assertEqual(status_response["data"]["io"]["bytes"], 8192)
+        self.assertEqual(status_response["data"]["io"]["probe"]["pending"], 2)
         self.assertEqual([entry["device"] for entry in top_data["io"]["items"]], ["7:1", "7:0"])
         self.assertEqual([entry["p95_duration_ns"] for entry in top_data["io"]["items"]], [30, 10])
-        self.assertEqual(report_data["lock"]["diagnosis"]["type"], "LOCK_CONTENTION")
+        self.assertEqual([row["type"] for row in report_data["diagnoses"]], ["LOCK_CONTENTION"])
 
         self.publish("idle")
         idle_top = self.query("top")["data"]
@@ -171,7 +191,8 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(status["memory"]["state"], "waiting_for_sample")
         self.assertEqual(status["memory"]["sample"]["direct_reclaim_scanned_pages_delta"],
                          {"state": "no_baseline", "value": None})
-        self.assertEqual(self.query("report")["data"]["diagnoses"], [])
+        self.assertFalse(any(row["type"].startswith("MEMORY_")
+                             for row in self.query("report")["data"]["diagnoses"]))
 
         self.publish("memory_alert")
         status = self.query("status")["data"]
@@ -182,7 +203,9 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(status["completed_windows"], 2)
         result = run_client("--socket", self.socket_path, "report")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["data"]["diagnoses"], [{
+        memory_diagnoses = [row for row in json.loads(result.stdout)["data"]["diagnoses"]
+                            if row["type"].startswith("MEMORY_")]
+        self.assertEqual(memory_diagnoses, [{
             "type": "MEMORY_PRESSURE", "target": {"kind": "system"},
             "window": {"start_ns": 3_250_000_000, "end_ns": 3_500_000_000},
             "confidence": "high",
@@ -199,18 +222,91 @@ class DaemonQueryTest(unittest.TestCase):
             self.assertEqual(top[module]["window_end_ns"], 3_000_000_000)
 
         self.publish("memory_unavailable")
-        self.assertEqual(self.query("report")["data"]["diagnoses"], [])
+        self.assertFalse(any(row["type"].startswith("MEMORY_")
+                             for row in self.query("report")["data"]["diagnoses"]))
         status = self.query("status")["data"]
         self.assertEqual(status["memory"]["state"], "unavailable")
         self.assertEqual(status["memory"]["sample"]["mem_available_kib"],
                          {"state": "read_failed", "value": None})
+
+    def test_unified_report_matches_markdown_and_retains_trigger_evidence(self):
+        """在同一个批次核对五模块诊断，并观察停止负载后保留证据与清除告警。"""
+        self.publish("unified_alert")
+        frame = self.query("report")["data"]
+        for detail in (frame["cpu"], frame["lock"], frame["io"], *frame["io"]["devices"]):
+            self.assertNotIn("diagnosis", detail)
+            self.assertNotIn("diagnoses", detail)
+        self.assertNotIn("summary", frame["syscall"])
+        reports = {row["type"]: row for row in frame["diagnoses"]}
+        self.assertEqual(set(reports), {"SYSCALL_ERROR_BURST", "CPU_RUNQUEUE_PRESSURE",
+                                       "LOCK_CONTENTION", "IO_LATENCY", "MEMORY_PRESSURE"})
+        self.assertEqual(self.query("status")["data"]["snapshot_id"], frame["snapshot_id"])
+        self.assertEqual(self.query("top")["data"]["snapshot_id"], frame["snapshot_id"])
+        self.assertEqual(reports["SYSCALL_ERROR_BURST"]["target"], {"kind": "process", "pid": 500})
+        self.assertEqual(reports["SYSCALL_ERROR_BURST"]["evidence"]["error_count"], 8)
+        self.assertEqual(reports["SYSCALL_ERROR_BURST"]["evidence"]["error_rate_percent"], 80)
+        cpu = reports["CPU_RUNQUEUE_PRESSURE"]
+        self.assertEqual(cpu["target"], {"kind": "thread", "pid": 200, "tid": 201})
+        self.assertEqual(cpu["evidence"]["victim_tid"], 302)
+        self.assertEqual(cpu["evidence"]["culprit_oncpu_time_ns"], 900_000_000)
+        self.assertEqual(reports["LOCK_CONTENTION"]["target"],
+                         {"kind": "lock", "pid": 400, "lock_addr": "0x2000123456789abc"})
+        self.assertEqual(reports["IO_LATENCY"]["target"], {"kind": "device", "dev_major": 7, "dev_minor": 0})
+        self.assertEqual(reports["IO_LATENCY"]["evidence"]["p95_duration_ns"], 10)
+        self.assertEqual(reports["MEMORY_PRESSURE"]["target"], {"kind": "system"})
+        self.assertTrue(all(row["window"] == {"start_ns": 3_000_000_000, "end_ns": 4_000_000_000}
+                            for row in reports.values()))
+        result = run_client("--socket", self.socket_path, "report", "--format", "markdown")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"**Snapshot ID** {frame['snapshot_id']}\n", result.stdout)
+        self.assertEqual(markdown_diagnoses(result.stdout), frame["diagnoses"])
+        self.assertEqual(self.query("report-markdown")["data"]["markdown"], result.stdout)
+        explicit_json = run_client("--socket", self.socket_path, "--format", "json", "report")
+        self.assertEqual(json.loads(explicit_json.stdout)["data"], frame)
+
+        self.publish("unified_recovery")
+        recovery = self.query("report")["data"]
+        expected = frame["diagnoses"][1:]
+        for row in expected:
+            if row["type"] in ("IO_LATENCY", "LOCK_CONTENTION"):
+                row["evidence"]["recovery_windows"] = 1
+            if row["type"] == "IO_LATENCY":
+                row["evidence"]["abnormal_windows"] = 0
+        self.assertEqual(recovery["diagnoses"], expected)
+        self.assertEqual(self.query("top")["data"]["cpu"]["items"][0]["pid"], 600)
+        self.assertEqual(recovery["io"]["devices"], [])
+        self.publish("unified_recovered")
+        self.assertEqual(self.query("report")["data"]["diagnoses"], [])
+        self.assertIn("No active diagnoses.", self.query("report-markdown")["data"]["markdown"])
+
+    def test_unavailable_and_unknown_diagnosis(self):
+        """缺失与恢复有不同 status，缺少归因证据时保留异常并标记 unknown。"""
+        initial = self.query("status")["data"]
+        self.assertEqual(initial["sampling"], dict.fromkeys(("syscall", "cpu", "lock", "io"), "waiting_for_sample"))
+        self.assertIsNone(initial["io"]["probe"])
+        self.publish("unified_unavailable")
+        status = self.query("status")["data"]
+        self.assertEqual(status["sampling"]["cpu"], "unavailable")
+        self.assertEqual(status["sampling"]["io"], "unavailable")
+        self.assertIsNone(status["cpu_scheduling_evidence_valid"])
+        self.assertNotIn("CPU_RUNQUEUE_PRESSURE", {r["type"] for r in self.query("report")["data"]["diagnoses"]})
+        self.publish("unified_unknown")
+        status = self.query("status")["data"]
+        self.assertEqual(status["sampling"]["cpu"], "ok")
+        self.assertFalse(status["cpu_scheduling_evidence_valid"])
+        cpu = next(row for row in self.query("report")["data"]["diagnoses"] if row["type"] == "CPU_HIGH_USAGE")
+        self.assertEqual(cpu["target"], {"kind": "unknown"})
+        self.assertEqual(cpu["confidence"], "low")
+        self.assertFalse(cpu["evidence"]["runtime_valid"])
+        self.assertNotIn("culprit_oncpu_time_ns", cpu["evidence"])
+        self.assertNotIn("max_runqueue_delay_ns", cpu["evidence"])
 
     def test_io_top_limit_and_device_ties(self):
         self.publish("io_rank")
         io_top = self.query("top")["data"]["io"]
         self.assertEqual([item["dev_minor"] for item in io_top["items"]], [2, 5, 8, 11, 1, 4, 7, 10, 0, 3])
         self.assertEqual([item["p95_duration_ns"] for item in io_top["items"]], [30] * 4 + [20] * 4 + [10] * 2)
-        self.assertEqual(self.query("report")["data"]["io"]["received"], 13)
+        self.assertEqual(self.query("status")["data"]["io"]["received"], 13)
 
     def test_final_tick_flushes_lock_when_io_is_disabled(self):
         self.publish("lock_tail")
@@ -234,23 +330,26 @@ class DaemonQueryTest(unittest.TestCase):
 
     def test_io_alert_recovery_tail_and_health(self):
         self.assertIsNone(self.query("top")["data"]["io"])
-        self.assertIsNone(self.query("report")["data"]["io"]["report"])
+        self.assertIsNone(self.query("report")["data"]["io"])
         self.publish("io_alert")
-        io_state = self.query("report")["data"]["io"]
-        self.assertEqual(io_state["received"], 3)
-        self.assertEqual(io_state["report"]["diagnoses"][0]["diagnosis"], "IO_LATENCY")
-        self.assertEqual(io_state["report"]["window_end_ns"], 4_000_000_000)
+        frame = self.query("report")["data"]
+        self.assertEqual(self.query("status")["data"]["io"]["received"], 3)
+        self.assertEqual([row["type"] for row in frame["diagnoses"]], ["IO_LATENCY"])
+        self.assertEqual(frame["io"]["window_end_ns"], 4_000_000_000)
+        self.assertNotIn("io_health", frame)
         self.publish("io_recovery")
-        recovered = self.query("report")["data"]["io"]
-        self.assertEqual(recovered["received"], 3)
-        self.assertEqual(recovered["report"]["diagnoses"], [])
+        recovered = self.query("report")["data"]
+        self.assertEqual(self.query("status")["data"]["io"]["received"], 3)
+        self.assertEqual(recovered["diagnoses"], [])
         self.assertEqual(self.query("top")["data"]["io"]["items"], [])
         self.publish("io_tail")
-        tail = self.query("report")["data"]["io"]
-        self.assertFalse(tail["report"]["window_complete"])
-        self.assertEqual(tail["report"]["window_end_ns"], 1_300_000_000)
-        self.assertEqual(tail["probe"]["pending"], 2)
-        self.assertEqual(self.query("status")["data"]["completed_windows"], 0)
+        tail = self.query("report")["data"]
+        self.assertFalse(tail["io"]["window_complete"])
+        self.assertEqual(tail["io"]["window_end_ns"], 1_300_000_000)
+        status = self.query("status")["data"]
+        self.assertEqual(status["io"]["probe"]["pending"], 2)
+        self.assertEqual(tail["io_health"], status["io"])
+        self.assertEqual(status["completed_windows"], 0)
 
     def test_protocol_errors_fragmentation_and_disconnect(self):
         for command in ("", "unknown", "status extra", "status\r"):
@@ -325,7 +424,9 @@ class ClientErrorTest(unittest.TestCase):
         self.assertIn("用法：", result.stdout)
         for field in ("kylinrca_client", "status", "top", "report", "--socket", "/run/kylinrca/kylinrca.sock"):
             self.assertIn(field, result.stdout)
-        for args in ((), ("unknown",), ("status", "--socket"), ("status", "report")):
+        for args in ((), ("unknown",), ("status", "--socket"), ("status", "report"),
+                     ("report", "--format"), ("report", "--format", "csv"),
+                     ("top", "--format", "markdown"), ("report", "--format", "json", "--format", "markdown")):
             with self.subTest(args=args):
                 result = run_client(*args)
                 self.assertEqual(result.returncode, 2)
@@ -387,21 +488,37 @@ def run_config_option(binary, args, success):
 
 
 class DaemonPipelineTest(unittest.TestCase):
+    def test_io_syscall_workload_compiles(self):
+        # 实采时交给另一个 Python 进程执行，单独编译才能在无特权回归中发现字符串内部的语法错误。
+        compile(SYSCALL_FAILURE_WORKLOAD, "I/O overlap Syscall workload", "exec")
+
     def test_queue_windows_final_flush_and_concurrent_snapshots(self):
         result = subprocess.run([FIXTURE, "--self-test"], text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_stdout_uses_one_report_shape_and_preserves_final_tail(self):
+        result = subprocess.run([FIXTURE, "--report-stream"], text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([row["type"] for row in rows], ["daemon_report"])
+        final = rows[0]["data"]
+        self.assertTrue(final["final"])
+        self.assertEqual(final["snapshot_id"], 1)
+        self.assertEqual(final["io_health"]["received"], 1)
+        self.assertEqual(final["io_health"]["probe"]["pending"], 2)
+        self.assertFalse(final["io"]["window_complete"])
+
     def test_module_config_options(self):
         binary = DAEMON
         help_text = run_config_option(binary, ["--help"], True).stdout
-        for option in ("--config", "--cpu-config", "--lock-config", "--io-config", "--memory-config"):
+        for option in ("--config", "--cpu-config", "--lock-config", "--io-config", "--memory-config", "--syscall-config"):
             if option not in help_text:
                 raise AssertionError("missing option in help: " + option)
         with tempfile.TemporaryDirectory(prefix="kylinrca-config-options-") as directory:
             root = Path(directory)
             empty = root / "empty.conf"
             empty.write_text("")
-            for option in ("--cpu-config", "--lock-config", "--io-config", "--memory-config"):
+            for option in ("--cpu-config", "--lock-config", "--io-config", "--memory-config", "--syscall-config"):
                 run_config_option(binary, [option], False)
                 run_config_option(binary, [option, str(root / "missing.conf")], False)
                 run_config_option(binary, [option, str(empty), option, str(empty)], False)
@@ -412,9 +529,16 @@ class DaemonPipelineTest(unittest.TestCase):
             cpu.write_text("high_usage_threshold_percent=80.5\nrecovery_threshold_percent=50.25\n")
             lock = root / "lock.conf"
             lock.write_text("recovery_windows=1\n")
+            syscall = Path(__file__).resolve().parents[1] / "config" / "syscall.conf.example"
+            for text in ("min_samples=0\n", "error_rate_threshold_percent=0\n",
+                         "error_rate_threshold_percent=101\n"):
+                invalid = root / "invalid-syscall.conf"
+                invalid.write_text(text)
+                run_config_option(binary, ["--syscall-config", str(invalid)], False)
             # 最后故意放入未知选项，确保前面全部合法配置被读取，再在挂载前退出。
             result = run_config_option(binary, ["--lock-config", str(lock), "--io-config", str(empty),
                                   "--cpu-config", str(cpu), "--memory-config", str(empty),
+                                  "--syscall-config", str(syscall),
                                   "--config", str(empty), "--unknown", "x"], False)
             if "unknown or duplicate option: --unknown" not in result.stderr:
                 raise AssertionError(result.stderr)

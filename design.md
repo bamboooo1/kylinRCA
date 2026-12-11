@@ -1,0 +1,155 @@
+# kylinRCA 当前架构
+
+kylinRCA 在 Linux 上采集 Syscall、CPU、Lock、I/O 与 Memory，按窗口聚合并关联异常。
+正式入口为 `kylinrcad`。查询由 `kylinrca_client` 通过本机 Unix Socket 完成。
+构建及启动见 [README](README.md)，字段契约见 [Socket 协议](docs/daemon_socket.md)，参数见 [模块配置](docs/module_configuration.md)。
+
+## 总体数据流
+
+```mermaid
+flowchart LR
+    Config["公共配置与模块规则"] --> Main["daemon 主线程"]
+    Main --> Probe["BpfProbe 加载、配置和挂载"]
+    Probe --> Kernel["四类 eBPF 探针"]
+    Kernel --> Ring["RingBufferConsumer"]
+    Ring --> Queue["EventQueue"]
+    Main --> Sampler["CPU procfs 与 runtime Map、I/O 健康、Memory procfs"]
+    Sampler --> Tick["AnalysisTick"]
+    Tick --> Queue
+    Queue --> Worker["worker 和五类 Analyzer"]
+    Worker --> Report["模块 report 转换统计、热点与 Diagnosis"]
+    Report --> Store["SnapshotStore 发布只读快照"]
+    Report --> NDJSON["daemon 标准输出"]
+    Store --> Socket["Unix Socket 接待线程"]
+    Socket --> CLI["kylinrca_client"]
+```
+
+| 位置 | 职责与调用方向 |
+| --- | --- |
+| `bpf/*.bpf.c` | 在内核跟踪点处理事件，维护起点、计数和累计值，经 Map 或 RingBuffer 提供数据。 |
+| `include/event.h`、`include/bpf_abi/`、`bpf/include/` | 分别保存公共事件头和载荷、模块跨内核/用户态的 Map 布局，以及 BPF 私有辅助代码。 |
+| `src/kylinrcad.cpp` | 解析配置，调用模块 Collector 和 `BpfProbe`，驱动轮询、定时采样及退出。 |
+| `src/bpf_probe.cpp`、`src/ring_buffer_consumer.cpp` | 管理 BPF 对象与挂载连接。消费者接收多个探针的 RingBuffer，将记录交给队列校验与复制。 |
+| `src/event_queue.cpp`、`include/event_queue.h` | 保存内核记录的值副本及定时消息。版本、类型或精确长度不符时拒收；关闭后 worker 可以继续取完已有消息。 |
+| `src/daemon_analysis.cpp` | 单个 worker 独占 Analyzer，按事件类型分发，根据 tick 结算窗口并发布快照。 |
+| `src/<模块>/collector.cpp`、`config.cpp`、`analyzer.cpp`、`report.cpp` | 分别负责读数或探针配置、规则解析、聚合与状态判断、统计及诊断转换。头文件在 `include/<模块>/`。 |
+| `src/daemon_snapshot.cpp`、`src/diagnosis_reporter.cpp` | 前者组装状态、热点及报告，后者把同一组 `Diagnosis` 渲染为 JSON 或 Markdown。 |
+| `src/unix_socket_server.cpp`、`src/kylinrca_client.cpp` | 接待线程读取只读快照，客户端发送请求并输出响应。 |
+| `config/`、`scenarios/`、`tests/`、`scripts/` | 提供配置示例、实际负载、非特权与原始事件专项、构建和实采验收。 |
+
+## 启动、窗口与查询
+
+1. 主线程读取公共配置和显式指定的模块规则。模块开关决定启用路径，至少开启一个模块。
+   完整构建生成四种内核探针并支持用户态 Memory。Core-only 默认生成 Syscall 和 CPU 探针，
+   仍可启用 Memory。省略的 Lock 或 I/O 若被配置启用，启动时会明确报错。
+2. I/O 启用时先检查运行内核的块请求跟踪点 BTF 签名。随后按模块打开、加载 BPF 对象，
+   在挂载前写入自过滤、命名空间或设备配置，并登记事件缓冲区。Syscall 和 Lock 先挂退出一侧，
+   以便请求开始被观察时已经可以取得完成记录。
+3. CPU 采样器建立基线，程序启动 worker 和 Socket 接待线程，输出 Ready。
+   此后主线程轮询 RingBuffer，根据公共 `window_ms` 取得 CPU 使用率及 I/O 探针健康，
+   以 `AnalysisTick` 通知 worker。Memory 通过自己的 `sample_interval_ms` 读数，
+   单独到期时只更新 Memory 与快照更新时间。两种期限同时到期可共用一条消息。
+4. 公共 tick 推进各模块窗口。CPU 使用实际采样时间，Lock 采用左闭右开区间，I/O 把恰好等于结束边界的
+   完成事件纳入当前窗。对应下一个窗口的事件暂存到该窗打开。Syscall 按两次公共 tick
+   之间被 worker 消费的完成事件聚合。tick 跨过多窗时，Lock 和 I/O 逐窗结算发布。
+5. `SnapshotStore` 只在交换或读取快照指针时持锁。接待线程取得共享指针后在锁外渲染或发送，
+   正在进行的查询可以持有旧批次。三个命令各有用途。
+
+| 查询 | 输出 |
+| --- | --- |
+| `status` | 模块开关、采样有效性、已消费事件与窗口计数，以及 I/O 和 Memory 健康信息。 |
+| `top` | 最近可用窗口内按模块排名的热点，每组最多 10 项。 |
+| `report` | 模块统计和五模块当前告警的唯一列表 `data.diagnoses`。 |
+
+`Diagnosis` 包含类型、责任对象、证据窗口、置信度与证据。时间戳使用单调时钟纳秒。
+JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `snapshot_id` 相同。
+告警确认恢复后从列表撤下。CPU 和 Memory 的证据缺失也可能使当前告警撤下，可配合
+`status` 区分恢复、尚无样本和数据不可用。无效 runtime 有单独的有效性字段。
+
+收到 SIGINT 或 SIGTERM 后，主线程先停止 Socket 接待，解除探针挂载，排空 RingBuffer，
+读取最终 I/O 健康计数，发送 final tick，再关闭队列等待 worker。最终报告结算 Lock/I/O 尾窗，
+保留 I/O 整窗确认口径；final tick 不增加公共窗口计数，也不产生新 Syscall 诊断。
+
+## CPU
+
+- **数据与指标。** `bpf/cpu.bpf.c` 从调度唤醒、切换和退出取得排队及运行片段，同时更新按线程累计的
+  runtime Map。`CpuUsageSampler` 读 `/proc/stat` 的系统累计 tick 和 `/proc/<pid>/task/<tid>/stat`
+  的线程累计 tick。系统使用率是忙碌 tick 增量除以总 tick 增量，`idle+iowait` 计为空闲。
+  线程使用率是运行 tick 增量除以 `CLK_TCK` 和该线程两次读取的时间间隔，进程使用率是各线程的和。
+- **调度与 runtime。** runtime 根据两次同生命周期的 BPF 累计读数做差，读取前后时刻用于计算不确定度。
+  当前线程正在运行的尾部会补到读取时刻。TID 复用、计数回退、缺失读数或超出有效时间范围会置为无效。
+  相邻快照中选定的丢失、写入和时间错误计数总量一致，调度证据才可用。CPU 事件按时间落入
+  `(window_start_ns, timestamp_ns]`，旧事件不影响本窗，未来事件留到后续窗口。
+- **告警与归因。** `CpuAnalyzer` 在系统使用率达到阈值并连续确认后输出高占用；
+  同时有有效调度证据且最大排队延迟达到阈值时，排队压力规则独立连续确认并优先报告。
+  高占用连续低于恢复线才解除，排队压力在连续不满足条件时解除，调度证据失效时撤下压力结论。
+  优先选择总使用率最高的进程及其中最忙的线程，最大排队延迟的受害线程另记在证据中。
+- **接口与测试。** `src/cpu/report.cpp` 输出 `CPU_HIGH_USAGE` 或 `CPU_RUNQUEUE_PRESSURE`。
+  阈值由 [cpu.conf.example](config/cpu.conf.example) 配置。`cpu_proc_sampling` 覆盖 procfs 和差分，
+  `cpu_runtime_window` 覆盖 runtime 及跨窗有效性，`--suite cpu` 验证原始探针和正式 CPU 压力链路。
+
+## Memory
+
+- **数据与指标。** `ProcMemorySampler` 读取 `/proc/meminfo` 的 `MemAvailable` 和 `MemTotal`、
+  `/proc/vmstat` 的 `pgscan_direct` 和 `oom_kill`，并读取各 PID 的 `VmRSS`。可用率用两项 KiB
+  读数相除，回收速率用直接扫描页数差值除以真实采样间隔。OOM kill 以次数差值表示。
+  RSS 可含共享页，仅用于热点，进程级读数失败不影响系统告警。
+- **有效性与规则。** `MemoryAnalyzer` 只对相邻有效累计读数做差。缺失时丢弃基线，回退时把本窗标为
+  无效并重建基线。可用率低触发内存压力，直接扫描速率高触发回收压力。
+  OOM kill 新增时立即告警，极低可用率和高回收速率同时出现也会发出 OOM 风险。恢复要求达到各自
+  恢复阈值，OOM 风险还要求有效的 OOM kill 差值为零。阈值之间的样本会打断连续计数。
+- **接口与测试。** `src/memory/report.cpp` 将确认的告警写成以 `system` 为对象的统一 Diagnosis。
+  参数由 [memory.conf.example](config/memory.conf.example) 配置。
+  `memory_sampling_and_analysis` 验证缺失、差分、滞回与恢复，`check_memory.py` 和 `--suite memory`
+  通过真实 daemon 验证 RSS、告警、恢复和清理。
+
+## Lock
+
+- **数据与指标。** `bpf/lock.bpf.c` 追踪 `FUTEX_WAIT` 和 `FUTEX_WAIT_BITSET` 的进入与退出，
+  发送完成时刻、进入到退出的等待耗时、返回值和 futex 地址。`configure_lock_probe()` 配置可见 PID
+  命名空间和平台的 futex 编号；原始专项可限制目标 PID。正式 daemon 观察全部可见目标。
+- **告警与恢复。** `LockAnalyzer` 按 PID 和 futex 地址聚合。失败及短成功调用分别计数，只有达到等待下限的
+  成功调用进入合格等待的均值、最大值和不同 TID 统计。满足线程数、平均值和最大值阈值时选择累计
+  等待时间最大的对象。正常或空窗口达到恢复次数后解除，恢复观察期间保留此前竞争窗的证据。
+  退出尾窗有数据时也走 Lock 的现有窗口结算规则。
+- **接口与测试。** `src/lock/report.cpp` 用 PID 与十六进制地址标识 `LOCK_CONTENTION`。
+  地址指的是 futex 等待字，可落在 pthread mutex 内部，统计不能据此确定持锁线程。
+  参数由 [lock.conf.example](config/lock.conf.example) 配置。
+  `lock_analyzer` 验证聚合和恢复，`--suite lock` 核对精确 futex、pthread 竞争及无竞争对照。
+
+## I/O
+
+- **数据与指标。** `bpf/io.bpf.c` 在块请求的下发、部分或最终完成、重排和释放路径维护请求状态。
+  从首次观察到的下发跨重排计时，最终完成时发出设备号、读写、字节和延迟。
+  设备主次号可配置过滤。请求表、生命周期计数、每 CPU 计数及未完成请求由 `src/io/collector.cpp` 汇总。
+- **告警与恢复。** `IoAnalyzer` 按设备统计读写、错误、平均值及 P95/P99。分位数使用排序后的最近秩，
+  样本数和 P95 达标且经过连续完整窗口确认后触发 `IO_LATENCY`。未达门槛或空窗连续达到规定次数后解除；
+  不完整尾窗输出统计，保留原有异常和恢复计数。无效、迟到和容量丢弃有各自的计数。
+- **接口与测试。** `src/io/report.cpp` 用设备主次号标识告警，保留达标窗口的分位数、样本数和丢失证据。
+  可配置项见 [io.conf.example](config/io.conf.example)。
+  `io_request_lifecycle` 和 `io_analyzer` 验证请求状态及分位数，`--suite io-probe` 查原始过滤、计数与
+  资源清理，`--suite io` 用 fio 复核正式 daemon 的异常、恢复和并发采集。
+
+## Syscall
+
+- **数据与指标。** `bpf/syscall.bpf.c` 以同一线程配对进入、退出，发出 PID/TID、调用编号、返回值和总耗时。
+  `configure_syscall_namespace()` 配置采集进程可见的 PID 命名空间，公共探针配置负责自过滤。
+  `SyscallAnalyzer` 按 PID 和调用编号同时维护运行期累计和当前窗统计。负返回值计为失败；
+  失败率为失败次数除以该对象本窗样本数。
+- **告警与恢复。** 达到样本数和失败率阈值后，选择失败次数最多的对象，次数相同按 PID 和调用编号选取。
+  下一完整窗达不到条件时撤下，退出尾部只保留前一完整窗诊断。`make_syscall_diagnosis()` 以进程为对象
+  生成 `SYSCALL_ERROR_BURST`，附调用编号和失败统计。参数由 [syscall.conf.example](config/syscall.conf.example) 配置。
+- **验证。** `syscall_analyzer` 检查累计与对象选择；`kylinrca_syscall_pid_test` 检查实际系统调用 ABI、
+  线程身份和自过滤。`--suite pi-core` 核对真实 PID 事件及正式 CLI 查询，I/O 共存场景覆盖失败率告警恢复。
+
+## 测试与构建边界
+
+- 模块单测直接链接正式 Collector 或 Analyzer。CPU 的 Analyzer 与 Report 由 `kylinrca_cpu_analysis`
+  编译一次，生产和测试共用。Memory 单测直接链接自身采样和分析库。
+- `daemon_fixture.cpp` 投递合成事件及 tick，沿用正式 worker 和快照。Python 客户端回归核对 Socket 协议、
+  两种格式、窗口边界、同时查询和退出清理。
+- `kylinrca_probe_capture` 是原始事件专项工具，复用探针与接收设施。Lock 专项可将同一次原始事件和 tick
+  交给正式 worker 回放校验。Syscall PID 专项独立控制两次自过滤状态。
+- `check_daemon.py` 驱动统一实采和分场景验收。CPU 压力用正式 status 检查负载及首个停载窗口的健康，
+  原始专项可另行读取逐项探针计数。重复次数与现行命令见 [验收说明](docs/daemon_socket.md#提交前完整验证)。
+  目标机部署见 [树莓派部署](docs/pi_capability.md#当前部署与验收)。

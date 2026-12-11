@@ -1,0 +1,4 @@
+# 用 --syscall-config 传入。按公共窗口统计每个 PID 和系统调用编号的失败率。
+# 样本数至少为 20 且负返回值占比达到 80% 时，报告失败次数最多的对象。
+min_samples=20
+error_rate_threshold_percent=80

@@ -1,92 +1,108 @@
-# CPU、Lock、I/O 模块配置
+# daemon 与模块配置
 
-daemon 统一读取配置，但模块专用规则不进入 AppConfig。
-公共配置管理日志、Socket、模块开关和 window_ms；
-CpuConfig、LockConfig、IoConfig 分别把文件转换成对应的 AnalyzerConfig。
-Syscall 当前只做统计，没有新增专用配置文件。
+公共 `--config` 管理日志等级、Socket 路径、模块开关和公共窗口。五个模块各从独立文件读取专用规则。
+文件路径、开关及查询入门见 [README](../README.md)，算法和窗口口径见 [架构说明](../design.md)。
 
-## 启动
+```bash
+sudo ./build/kylinrcad --config config/kylinrca.conf.example \
+  --cpu-config config/cpu.conf.example --lock-config config/lock.conf.example \
+  --io-config config/io.conf.example --memory-config config/memory.conf.example \
+  --syscall-config config/syscall.conf.example
+```
 
-~~~bash
-cmake -S . -B build/w4-module-config -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/w4-module-config -j 4
-ctest --test-dir build/w4-module-config --output-on-failure
-sudo ./build/w4-module-config/kylinrcad --config config/kylinrca.conf.example --cpu-config config/cpu.conf.example --lock-config config/lock.conf.example --io-config config/io.conf.example
-~~~
+文件选项可任意排序、独立省略。显式指定的文件即使对应模块关闭也会校验。
+文件使用一行一个 `key=value`，支持空行、整行注释、首尾空白和 CRLF。
+重复选项或键、未知字段、文件缺失、行尾注释以及非法值都会在挂载探针前报错。
+省略文件或其中的字段使用默认值。配置错误注明文件及可定位的行号。
 
-四个配置选项可任意顺序传入，模块文件可独立省略。
-不传文件或省略字段时保留原有默认值；显式文件缺失、重复选项、重复键、
-未知字段和非法参数都会在挂载 BPF 前明确失败。
-读取错误包含文件路径，字段错误带行号；跨字段关系错误指明涉及的字段。
-显式配置即使对应模块关闭也会校验，不把错误配置静默藏起来。
-
-模块文件采用一行一个键值，支持空行、整行注释、首尾空白和 CRLF。
-不支持行尾注释、分节、环境变量展开和带单位的数值字符串。
-所有数字字段必须完整解析，不接受符号、溢出或多余字符。
-
-## CPU 参数
+## 公共配置
 
 | 字段 | 默认 | 规则 |
 | --- | --- | --- |
-| high_usage_threshold_percent | 80 | 有限十进制百分比，可含小数，最大 100 |
-| recovery_threshold_percent | 50 | 0..100，必须严格低于告警阈值 |
-| runqueue_delay_threshold_us | 10000 | 正 uint32 微秒，读取后转成纳秒，默认 10ms |
-| alert_consecutive_samples | 3 | 正 uint32 连续异常样本数 |
-| recovery_consecutive_samples | 3 | 正 uint32 连续恢复样本数 |
+| `log_level` | `info` | `debug`、`info`、`warn` 或 `error` |
+| `socket_path` | `/run/kylinrca/kylinrca.sock` | 有效且能装入 Unix Socket 地址的绝对路径 |
+| `window_ms` | 1000 | 整数 1 到 60000，控制 CPU 采样及 Syscall、Lock、I/O 的公共 tick |
+| `enable_syscall`、`enable_cpu`、`enable_lock`、`enable_io` | `true` | 布尔值，Core-only 启动时须关闭 Lock 和 I/O |
+| `enable_memory` | `false` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
 
-百分比不接受 NaN、无穷大和指数形式。只修改告警阈值时，
-也要确保它与仍使用默认值的恢复阈值关系合法。
-CpuAnalyzer 的既有诊断算法不变；外部配置先严格校验，避免依赖构造函数的旧有修正逻辑。
-
-daemon 的 cpu_summary 增加 thresholds，记录分析器实际采用的五项参数；
-排队延迟在报告中使用纳秒。小数阈值保留可回读精度，便于核对生效情况。
-
-## Lock 参数
+## CPU
 
 | 字段 | 默认 | 规则 |
 | --- | --- | --- |
-| minimum_wait_us | 1000 | 正 uint32，低于此值的成功等待归入短等待 |
-| average_wait_threshold_us | 10000 | 正 uint32，平均明显等待阈值 |
-| max_wait_threshold_us | 50000 | 正 uint32，最大明显等待阈值 |
-| minimum_waiting_threads | 2 | uint32，至少 2 个不同等待线程 |
-| recovery_windows | 2 | 正 uint32，连续正常或空窗口达到此数后恢复 |
+| `high_usage_threshold_percent` | 80 | 系统使用率达到此百分比时满足高使用条件 |
+| `recovery_threshold_percent` | 50 | 低于此百分比时可累计高使用恢复次数；须严格低于触发值 |
+| `runqueue_delay_threshold_us` | 10000 | 正 uint32，最大排队延迟门槛，读取后转为纳秒 |
+| `alert_consecutive_samples` | 3 | 正 uint32，确认所需连续异常样本数 |
+| `recovery_consecutive_samples` | 3 | 正 uint32，确认所需连续恢复样本数 |
 
-要求 minimum_wait_us <= average_wait_threshold_us <= max_wait_threshold_us。
-三个时间值读取后转换为纳秒；Lock 原有诊断和聚合口径不变。
-lock_summary 已包含 thresholds，能够直接核对实际配置。
+百分比接受 0 到 100 之间的有限十进制值。日常调参可在 `report.data.cpu.thresholds` 核对实际生效值。
 
-## 公共窗口和 I/O
+## Lock
 
-公共 window_ms 仍同时控制 CPU 采样间隔、Lock 和 I/O 窗口长度。
-模块文件不接受 window_ms，避免同一参数在多处相互覆盖。
-I/O 保留 latency_threshold_us、min_samples 和 device，
-默认 10ms、最低 10 样本、全部设备。旧公共 I/O 字段仍不接受。
+| 字段 | 默认 | 规则 |
+| --- | --- | --- |
+| `minimum_wait_us` | 1000 | 成功等待低于此值时归入短等待 |
+| `average_wait_threshold_us` | 10000 | 合格等待的平均耗时门槛 |
+| `max_wait_threshold_us` | 50000 | 合格等待的最大耗时门槛 |
+| `minimum_waiting_threads` | 2 | 至少两个不同 TID |
+| `recovery_windows` | 2 | 连续正常或空窗口的数量，须为正 uint32 |
 
-CPU、Lock、I/O 共用 module_config_reader 的基础文本、数字和文件读取，
-各模块解析器只识别自己的字段并检查自己的规则。
-分析器不读取文件；主线程把解析结果传入分析线程，再分别构造各分析器。
+三个时间值为正 uint32 微秒，依次满足最短等待 ≤ 平均阈值 ≤ 最大阈值。
+报告以纳秒输出 `report.data.lock.thresholds`。
+
+## I/O
+
+| 字段 | 默认 | 规则 |
+| --- | --- | --- |
+| `latency_threshold_us` | 10000 | 设备 P95 延迟门槛，正 uint32 微秒 |
+| `min_samples` | 10 | 每设备每完整窗最小样本数，正 uint32 |
+| `device` | 省略时观察全部 | 用两个 uint32 组成的主次设备号，例如 `7:0` |
+
+规则按三个连续异常完整窗触发、三个连续正常完整窗恢复。报告中的采集损失与分位数分别记录。
+
+## Memory
+
+| 字段 | 默认 | 规则 |
+| --- | --- | --- |
+| `sample_interval_ms` | 1000 | 整数 100 到 60000，独立于公共窗口 |
+| `available_trigger_percent` | 10 | 可用率小于或等于此值累计触发 |
+| `available_recovery_percent` | 15 | 可用率大于或等于此值累计恢复 |
+| `oom_available_percent` | 3 | 回收速率已达门槛时使用的 OOM 风险可用率阈值 |
+| `direct_reclaim_trigger_pages_per_sec` | 2048 | 正 uint32，直接回收速率触发线 |
+| `direct_reclaim_recovery_pages_per_sec` | 256 | uint32，直接回收速率恢复线 |
+| `trigger_samples`、`recovery_samples` | 各 2 | 正 uint32，触发和恢复的连续样本数 |
+
+OOM 可用率阈值须低于普通触发线，普通触发线须低于恢复线。直接回收恢复线须低于触发线。
+新增 OOM kill 立即确认风险。MemAvailable、差分计数和原始 RSS 字段见 [Memory 查询](daemon_socket.md#memory-查询与规则)。
+
+## Syscall
+
+| 字段 | 默认 | 规则 |
+| --- | --- | --- |
+| `min_samples` | 20 | 单窗每个 PID 和调用编号的最小样本数，正 uint32 |
+| `error_rate_threshold_percent` | 80 | 失败比例门槛，有限十进制百分比，取值大于 0 且不超过 100 |
+
+属于不同窗口的样本不会共同触发失败率告警。累计统计仍能在 `report.data.syscall.processes` 查询。
 
 ## 验证
 
-~~~bash
-sudo python3 scripts/check_daemon.py --suite config --build build/w4-module-config --output build/module-config-real
-sudo python3 scripts/check_daemon.py --suite io --build build/w4-module-config --repeat 1 --cpu-config config/cpu.conf.example --lock-config config/lock.conf.example --output build/module-config-four-probes
-~~~
+```bash
+ctest --test-dir build --output-on-failure
+sudo python3 -B scripts/check_daemon.py --build build --suite config
+sudo python3 -B scripts/check_daemon.py --build build --suite io --repeat 1 \
+  --cpu-config config/cpu.conf.example --lock-config config/lock.conf.example
+```
 
-复跑使用新的输出目录。config 场景分别对 CPU、Lock 执行低阈值触发与高阈值对照，
-核对 JSON 中实际阈值、真实事件及诊断状态。测试参数只写入本轮输出目录，不改产品默认值。
-CPU 运行两线程压力；Lock 运行 8 线程竞争，核对目标 PID，并观察低阈值告警后的恢复。
-CPU 恢复逻辑由确定性观测回归验证，实采是否恢复还取决于背景使用率。
+`--suite config` 核对 CPU、Lock 实际阈值和触发、对照结果。`--suite io` 可向共存场景传入 CPU、Lock 配置，
+在真实负载下核对窗口和告警。验收配置写入本轮输出目录。 [统一验收](daemon_socket.md#提交前完整验证)
 
-io 场景在同一 daemon 中传入三份模块配置，先确认目标设备已经产生真实 I/O，
-再启动 CPU、Lock 和 Syscall 负载，仍独立核对报告窗口重叠；
-I/O 使用新建的临时 loop 镜像，核对三窗告警与恢复、字节与事件闭环，以及模块时间重叠。
+## W4 历史实测
 
 2026-11-26，Ubuntu 26.04 / x86_64 / WSL2：
 干净 Debug 构建通过，CTest 25/25。
 CPU 触发与对照、Lock 触发与对照四个实采用例均通过；
 三份模块配置同时输入时的四模块并发及 I/O 告警恢复通过。
 
-[本次环境、配置、原始报告与汇总](module-config/records/2026-11-26/summary.json)单独归档，
-不覆盖此前 I/O 重构证据。结果基于未提交工作树，汇总中的源码哈希标识版本。
+本地归档 `docs/module-config/records/2026-11-26/summary.json` 记录环境、配置、原始报告与汇总。
+这份记录与此前 I/O 重构证据分别归档。结果基于未提交工作树，汇总中的源码哈希标识版本。
 Socket 查询现已接入统一快照，并在模块配置实采中核对相同阈值；上述历史记录仍只代表原版本。CLI 与人工 Review 按对应任务完成。

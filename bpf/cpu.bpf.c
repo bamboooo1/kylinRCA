@@ -1,7 +1,6 @@
 #include "bpf_common.h"
+#include "bpf_abi/cpu.h"
 #include "event.h"
-#include "cpu_probe_stats.h"
-#include "cpu_runtime.h"
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_tracing.h>
 
