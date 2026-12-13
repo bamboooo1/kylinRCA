@@ -378,3 +378,39 @@ bash scripts/deploy_pi.sh
 - 一个原始 Syscall 样本的预期 PID/TID 与实际值均为 `3078/3079`，测得耗时 1,406 ns。CLI 的累计报告中，目标 `write` 的平均耗时为 2,515 ns，最大耗时为 10,937 ns。
 - CLI 的 CPU 热点匹配测试线程，使用率约为 99.6%，有效 BPF 运行时间为 521,918,088 ns。两个完成的窗口内，daemon 共消费 4,226 条 Syscall 事件和 2,147 条 CPU 事件。
 - 三个 CLI 查询全部通过，Lock、I/O 均显示为禁用，daemon 正常退出并清理了 Socket。原始日志归档于 Pi 的 `~/pi-btf-work/issue43-evidence.tar.gz`，构建与测试日志位于 `~/pi-btf-work/issue43-build-and-test.log`。
+
+## W5 Issue #54：五类轻量验收
+
+在已启动 BTF 内核的 Pi 上使用干净检出。核心构建覆盖 CPU、Syscall 和 Memory。
+需要 Lock 和 I/O 时，以普通用户另建完整版本：
+
+~~~bash
+PATH=/usr/sbin:/sbin:$PATH BUILD_DIR="$PWD/build/pi-full" bash scripts/build_arm64.sh
+ctest --test-dir build/pi-full --output-on-failure
+sudo bash scenarios/run_all_scenarios.sh --build build/pi-full --output /tmp/kylinrca-five
+sudo bash scenarios/lock.sh --build build/pi-full --lock-mode uncontended
+~~~
+
+逐项入口为 `cpu.sh`、`syscall.sh`、`memory.sh`、`lock.sh` 和 `io.sh`。
+可向统一入口传入部分名称，例如 `run_all_scenarios.sh cpu syscall`，也可用 `--help`
+查看参数范围。场景输出目录必须是新目录。仅运行 Memory 时可使用普通用户。
+
+| 场景 | 本轮通过条件 | 负载限制 |
+| --- | --- | --- |
+| CPU | PID/TID 匹配、有效 runtime，统一报告出现该线程的 `CPU_HIGH_USAGE` | 单忙线程，默认 6 秒 |
+| Syscall | 原始 PID/TID 和自过滤通过，目标 PID 的 `write` 有有效耗时，`close` 的失败突发诊断在停载后恢复 | 写 `/dev/null` 和受控失败调用，默认 6 秒 |
+| Memory | RSS 匹配实际负载，系统 `MEMORY_PRESSURE` 告警与恢复均有新样本 | 默认分配 64 MiB，限制虚拟内存，运行前核对系统及 cgroup 余量 |
+| Lock | 竞争 PID 和 futex 地址匹配统一报告，停载后恢复，无竞争对照不产生目标告警 | 默认 4 线程，主线程持锁 200 ms |
+| I/O | 仅核对本轮 loop 设备的主次号、写入样本、P95、告警和恢复 | 默认 32 MiB 临时镜像，fio 速率 4 MiB/s，队列深度 4 |
+
+测试规则随运行输出保存在各模块配置文件中。CPU 的阈值按逻辑核数推导，
+Memory 的阈值由空闲样本和负载上限推导，I/O 默认测试阈值是 100 微秒。
+
+CPU、Syscall、Lock 和 I/O 需要 BPF 权限。核心构建省略的 Lock 和 I/O 探针，
+内核 I/O 跟踪点 BTF 签名不兼容，或缺少 fio、losetup、loop 设备时，结果记录为
+`skipped` 并给出重跑条件。场景失败返回非零值，用户中断结束剩余场景并返回 130。
+I/O 的临时镜像只在确认 loop 解除关联后删除。
+
+最终复验应保留提交 SHA、BTF 校验和、构建测试日志、根目录 `results.json` 和各场景目录。
+场景目录包含配置、CLI 查询、实际 PID/TID、负载起止时间和清理结果。验证失败路径可用
+`cpu.sh --timeout 1` 触发总超时，再分别在等待 daemon 就绪和负载运行时发送中断。

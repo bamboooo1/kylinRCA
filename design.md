@@ -153,3 +153,5 @@ JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `
 - `check_daemon.py` 驱动统一实采和分场景验收。CPU 压力用正式 status 检查负载及首个停载窗口的健康，
   原始专项可另行读取逐项探针计数。重复次数与现行命令见 [验收说明](docs/daemon_socket.md#提交前完整验证)。
   目标机部署见 [树莓派部署](docs/pi_capability.md#当前部署与验收)。
+
+Pi 轻量场景由 `scripts/pi_scenarios.py` 编排正式 daemon、实际负载与 CLI，各 `scenarios/*.sh` 入口只转发参数。组合 `pi-core` 与 CPU、Syscall 单项共用进程管理和采集断言，Memory 复用自己的阶段验证。实采证据格式见 [Pi 验收说明](docs/pi_capability.md#w5-issue-54五类轻量验收)。

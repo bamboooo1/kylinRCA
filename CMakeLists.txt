@@ -209,6 +209,9 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpu_pipeline_validation_test.py")
     add_test(NAME io_fio_validation
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/io_fio_validation_test.py")
+    add_test(NAME pi_scenarios_cleanup
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/pi_scenarios_cleanup_test.py")
+    set_tests_properties(pi_scenarios_cleanup PROPERTIES TIMEOUT 25)
     add_test(NAME daemon_integration COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/daemon_test.py"
         $<TARGET_FILE:kylinrca_daemon_fixture> $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>)
     set_tests_properties(daemon_integration PROPERTIES TIMEOUT 30)

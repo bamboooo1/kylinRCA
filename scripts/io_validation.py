@@ -1,10 +1,25 @@
 """核对 daemon 的 I/O 窗口、探针健康数据与真实 fio 结果。"""
-from validation_common import require
+import time
+
+from validation_common import require, run
 
 
 # 这些探针错误计数必须存在且为零，才能通过验收。
 ZERO_STATS = ("ringbuf_drop", "map_update_fail", "map_delete_fail",
               "bad_timestamp", "read_fail")
+
+
+def detach_loop_image(image):
+    """按本轮镜像查找关联，解除 loop 后再删镜像；解除失败时保留镜像用于排查。"""
+    for row in run(["losetup", "--associated", str(image)]).splitlines():
+        run(["losetup", "--detach", row.split(":", 1)[0]])
+    for _ in range(50):
+        if not run(["losetup", "--associated", str(image)]):
+            image.unlink()
+            image.parent.rmdir()
+            return
+        time.sleep(.1)
+    raise RuntimeError(f"loop 仍关联镜像，已保留 {image}")
 
 
 def validate(rows, health, fio, device, threshold_us, min_samples):

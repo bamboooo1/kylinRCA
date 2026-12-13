@@ -48,13 +48,15 @@ def wait_for_log(process, log_path, marker):
     raise RuntimeError(f"Readiness timeout: {log_path}")
 
 
-def start_daemon(build, directory, label="daemon", options=(), reports_name=None):
-    """使用该轮配置启动正式 daemon，记录日志和报告，失败或中断时回收子进程。"""
+def start_daemon(build, directory, label="daemon", options=(), reports_name=None, on_start=None):
+    """按本轮配置启动 daemon，先通知调用者记录 PID，再等待 Ready；失败或中断时回收进程。"""
     log_path = directory / (label + ".log")
     command = [str(build / "kylinrcad"), "--config", str(directory / "daemon.conf"), *options]
     with (directory / (reports_name or label + ".json")).open("w") as reports, log_path.open("w") as log:
         process = subprocess.Popen(command, stdout=reports, stderr=log)
     try:
+        if on_start is not None:
+            on_start(process)
         wait_for_log(process, log_path, "[daemon] Ready")
         return process
     except BaseException:

@@ -67,3 +67,5 @@ Core-only 启用 Syscall 和 CPU 时，请在公共配置显式设置 `enable_lo
   `--repeat` 只控制 I/O 共存轮数；独立 CPU、Lock、I/O 原始探针和树莓派核心实采可通过 `--suite` 选择。 [验收命令与结果路径](docs/daemon_socket.md#提交前完整验证)
 
 [W3 四模块实采](docs/w3_integration_validation.md) 和 [CPU 调试记录](docs/cpu-debug/README.md) 保留当时的源码与验证口径。
+
+Pi 的 CPU、Syscall、Memory、Lock 和 I/O 单项及顺序实采入口见 [五类轻量验收](docs/pi_capability.md#w5-issue-54五类轻量验收)。
