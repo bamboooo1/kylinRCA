@@ -115,7 +115,9 @@ def workload_plans(args, output, modules, legacy, loop):
             commands[module] = [str(args.build / "kylinrca_lock_test"), "--scenario", args.lock_mode, "--auto",
                                 "--threads", str(args.threads), "--hold-ms", str(args.hold_ms)]
             settings = {"minimum_wait_us": 1000, "average_wait_threshold_us": 1000,
-                        "max_wait_threshold_us": 1000, "minimum_waiting_threads": 2, "recovery_windows": 1}
+                        "max_wait_threshold_us": 1000, "minimum_waiting_threads": 2,
+                        # 短负载可能只占一个窗口，保留诊断到下一轮 CLI 查询能够读取。
+                        "recovery_windows": 3}
         else:
             device_stat = os.stat(loop)
             dev = f"{os.major(device_stat.st_rdev)}:{os.minor(device_stat.st_rdev)}"
@@ -162,8 +164,13 @@ def observe(module, frame, workload, device):
                       and row["evidence"] and row["window"]["start_ns"] < row["window"]["end_ns"]
                       and row["window"]["end_ns"] > workload["started_ns"]
                       and row["window"]["start_ns"] < workload.get("stopped_ns", time.monotonic_ns())), None)
-    if module == "syscall" and diagnosis and diagnosis["evidence"]["syscall_name"] != "close":
+    if module == "syscall" and diagnosis and not (
+        diagnosis["evidence"]["syscall_name"] == "close" and diagnosis["evidence"]["error_count"] > 0
+    ):
         diagnosis = None
+    if module == "lock" and diagnosis and not stats:
+        # 短竞争的明细可能已随窗口轮转，仍有效的诊断保留原窗口的等待统计。
+        stats = {"lock_addr": diagnosis["target"]["lock_addr"], **diagnosis["evidence"]}
     return stats, diagnosis
 
 
@@ -282,10 +289,15 @@ def run_bpf_case(args, output, modules, result, *, legacy=False):
             workload = result["workloads"]["lock"]
             text = (output / "lock-workload.log").read_text()
             workload["tids"] = sorted(set(workload["tids"]) | set(map(int, re.findall(r"\btid=(\d+)", text))))
-            addresses = set(re.findall(r"\bmutex_addr=(0x[0-9a-f]+)", text))
-            require("passed=1" in text and addresses, "锁负载未报告有效运行结果")
+            mutexes = [(int(address, 16), int(size)) for address, size in
+                       re.findall(r"\bmutex_addr=(0x[0-9a-f]+) mutex_size=(\d+)", text)]
+            require("passed=1" in text and mutexes, "锁负载未报告有效运行结果")
             if args.lock_mode == "contention":
-                require(result["diagnoses"]["lock"]["target"]["lock_addr"] in addresses, "诊断锁地址与负载不符")
+                diagnosis = result["diagnoses"]["lock"]
+                address = int(diagnosis["target"]["lock_addr"], 16)
+                require(any(start <= address < start + size for start, size in mutexes), "诊断锁地址与负载不符")
+                tids = set(diagnosis["evidence"]["waiting_tids"])
+                require(len(tids) >= 2 and tids <= set(workload["tids"]), "诊断等待线程与负载不符")
         daemon.terminate()
         require(daemon.wait(timeout=10) == 0, "daemon 退出失败")
     finally:
