@@ -414,3 +414,28 @@ I/O 的临时镜像只在确认 loop 解除关联后删除。
 最终复验应保留提交 SHA、BTF 校验和、构建测试日志、根目录 `results.json` 和各场景目录。
 场景目录包含配置、CLI 查询、实际 PID/TID、负载起止时间和清理结果。验证失败路径可用
 `cpu.sh --timeout 1` 触发总超时，再分别在等待 daemon 就绪和负载运行时发送中断。
+
+### 2026-12-13 Issue #54 实机验收
+
+验收提交为 e58727022e6f1f0e7f7b904a2c3651e40321302b。Pi 3 Model B+ 运行
+6.18.60-v8-kylinrca-btf+，ARM64 完整构建和 WSL 核心构建的 CTest 均为 26/26。
+Pi 上组合 pi-core、五类顺序实采、五个单项入口和无竞争对照均通过。
+核心构建对 Lock 和 I/O 返回 skipped，并给出完整构建的重跑条件。
+显式在核心构建中启用 Lock 时，daemon 返回 1，日志指出应设置 enable_lock=false。
+
+| 场景 | 顺序运行中的证据 |
+| --- | --- |
+| CPU | PID/TID 5156/5156，98.58% 使用率，517350505 ns 的有效 runtime，确认 CPU_HIGH_USAGE |
+| Syscall | PID 5299 的 584 次成功 write，目标 close 诊断窗口有 100 次失败，停载后告警恢复 |
+| Memory | PID 5457 的 RSS 为 73828 KiB，64 MiB 负载触发系统 MEMORY_PRESSURE 后恢复 |
+| Lock | PID 5514 的四个线程等待同一 futex 地址，命中 LOCK_CONTENTION 并恢复 |
+| I/O | loop 设备 7:1 出现 IO_LATENCY 并恢复，结束后解除关联且镜像已删除 |
+
+等待 Ready 时的超时和中断均纳入 CTest 回归。运行实际 CPU 负载期间制造的超时与 SIGINT
+分别返回 1 和 130，记录的 daemon、负载均退出，本轮 Socket 均删除。首次 Lock 试跑
+在 daemon 原始快照中已产生目标告警，但 CLI 漏掉了短快照。将场景的恢复观察设置为
+三个窗口后，CLI 取到了原窗口的证据，并验证了地址和实际等待 TID。
+
+原始证据位于 Pi 的 ~/issue54-pi-acceptance.dwQZ2D，含构建测试日志、套件及单项结果、
+内核/BTF 校验和、命令、配置、原始 CLI 响应和清理证据。独立 Review 可按本节完整构建和
+五类入口命令复测。
