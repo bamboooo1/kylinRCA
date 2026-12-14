@@ -12,7 +12,9 @@
 #include <system_error>
 #include <utility>
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -21,6 +23,34 @@
 namespace {
 
 constexpr std::size_t request_limit = 64;
+
+// 启动恢复和停服清理共用。只删除与先前记录一致的 Socket，路径消失或被替换时保持原状。
+bool remove_same_socket(const std::string& path, const struct stat& expected)
+{
+    struct stat current{};
+    return lstat(path.c_str(), &current) == 0 && S_ISSOCK(current.st_mode) &&
+           current.st_dev == expected.st_dev && current.st_ino == expected.st_ino &&
+           unlink(path.c_str()) == 0;
+}
+
+// start 持锁且首次绑定冲突时调用。Linux 上用数据报探测避免向流式服务投递连接：
+// 已绑定的流式端点即使还未 listen 也会返回 EPROTOTYPE。只有内核找不到端点、
+// 返回 ECONNREFUSED 且文件仍属于当前用户时，才清理残留路径并允许重试绑定。
+bool remove_stale_socket(const std::string& path, const sockaddr_un& address)
+{
+    struct stat existing{};
+    if (lstat(path.c_str(), &existing) < 0 || !S_ISSOCK(existing.st_mode) ||
+        existing.st_uid != geteuid())
+        return false;
+
+    const int probe = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (probe < 0)
+        throw std::system_error(errno, std::generic_category(), "Probe " + path);
+    const bool stale = connect(probe, reinterpret_cast<const sockaddr*>(&address),
+                               sizeof(address)) < 0 && errno == ECONNREFUSED;
+    close(probe);
+    return stale && remove_same_socket(path, existing);
+}
 
 void send_response(int client_fd, const std::string& response,
                    const std::atomic<bool>& stopping)
@@ -58,18 +88,36 @@ void UnixSocketServer::start()
         throw std::invalid_argument("Socket path is too long");
     std::memcpy(address.sun_path, socket_path_.c_str(), socket_path_.size() + 1);
     std::filesystem::create_directories(std::filesystem::path(socket_path_).parent_path());
-    //创建一个本机通信入口，申请内核中的通信对象，取得操作编号。
-    listener_fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (listener_fd_ < 0)
-        throw std::system_error(errno, std::generic_category(), "Create Unix socket");
+    // 同一路径的实例共用锁文件，锁从检查前一直持有到停服清理结束。
+    // 锁文件保留供下次复用，进程被强杀时内核也会释放文件锁。
+    const auto lock_path = socket_path_ + ".lock";
+    lock_fd_ = open(lock_path.c_str(), O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (lock_fd_ < 0)
+        throw std::system_error(errno, std::generic_category(), "Open " + lock_path);
     try {
-        //把listener_fd_入口绑定到指定路径，像挂上门牌
-        //reinterpret_cast<目标类型>(要转换的值)：显式类型转换。在这里，它的意思是：把同一个内存地址，按照另一种指针类型交给函数使用。
-        if (bind(listener_fd_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0)
-            throw std::system_error(errno, std::generic_category(), "Bind " + socket_path_);
-        owns_socket_path_ = true;
-        // chmod(..., 0600) 把 Socket 的权限设为拥有者可读写。、
-        // listen(listener_fd_, 8) 开始监听客户端连接；`8` 是等待接通的连接队列长度设置。
+        struct stat lock_info{};
+        if (fstat(lock_fd_, &lock_info) < 0)
+            throw std::system_error(errno, std::generic_category(), "Stat " + lock_path);
+        if (!S_ISREG(lock_info.st_mode) || lock_info.st_uid != geteuid())
+            throw std::runtime_error("Invalid socket lock " + lock_path);
+        if (flock(lock_fd_, LOCK_EX | LOCK_NB) < 0)
+            throw std::system_error(errno, std::generic_category(), "Lock " + lock_path);
+
+        listener_fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (listener_fd_ < 0)
+            throw std::system_error(errno, std::generic_category(), "Create Unix socket");
+
+        const auto* endpoint = reinterpret_cast<const sockaddr*>(&address);
+        if (bind(listener_fd_, endpoint, sizeof(address)) < 0) {
+            const int error = errno;
+            if (error != EADDRINUSE || !remove_stale_socket(socket_path_, address))
+                throw std::system_error(error, std::generic_category(), "Bind " + socket_path_);
+            if (bind(listener_fd_, endpoint, sizeof(address)) < 0)
+                throw std::system_error(errno, std::generic_category(), "Bind " + socket_path_);
+        }
+        if (lstat(socket_path_.c_str(), &bound_socket_) < 0)
+            throw std::system_error(errno, std::generic_category(), "Stat " + socket_path_);
+        // 只允许拥有者查询，监听队列最多暂存 8 个待接入的请求。
         if (chmod(socket_path_.c_str(), 0600) < 0 || listen(listener_fd_, 8) < 0)
             throw std::system_error(errno, std::generic_category(), "Listen on " + socket_path_);
         stopping_.store(false); //false 表示现在还不停止。这个标志可以由不同线程安全地读取或更新。
@@ -86,20 +134,24 @@ void UnixSocketServer::start()
     }
 }
 
-/*先通知 Socket 接待线程收工，等线程结束，再关闭监听入口、删除 Socket 路径。*/
+// 退出和启动失败共用清理流程，最后释放路径锁，避免新实例与旧实例同时操作入口。
 void UnixSocketServer::stop()
 {
     stopping_.store(true); //接待线程UnixSocketServer::serve下次检查这个标志时，就会退出循环
     /*如果这个线程对象还关联着一个需要收尾的线程，就调用 join() 等待并收尾。*/
     if (server_thread_.joinable())
         server_thread_.join();
+    if (S_ISSOCK(bound_socket_.st_mode)) {
+        remove_same_socket(socket_path_, bound_socket_);
+        bound_socket_ = {};
+    }
     if (listener_fd_ >= 0) {
-        close(listener_fd_); //关闭监听入口，释放这个操作编号。
+        close(listener_fd_);
         listener_fd_ = -1;
     }
-    if (owns_socket_path_) {//检查 Socket 路径是否由本对象创建。
-        unlink(socket_path_.c_str()); //删除文件目录里的 Socket 路径，例如：
-        owns_socket_path_ = false;
+    if (lock_fd_ >= 0) {
+        close(lock_fd_);
+        lock_fd_ = -1;
     }
 }
 

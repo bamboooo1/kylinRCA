@@ -212,6 +212,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME pi_scenarios_cleanup
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/pi_scenarios_cleanup_test.py")
     set_tests_properties(pi_scenarios_cleanup PROPERTIES TIMEOUT 25)
+    add_test(NAME service_installation COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/service_test.py"
+        "${CMAKE_CURRENT_BINARY_DIR}" $<IF:$<BOOL:${KYLINRCA_CORE_ONLY}>,ON,OFF>)
     add_test(NAME daemon_integration COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/daemon_test.py"
         $<TARGET_FILE:kylinrca_daemon_fixture> $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>)
     set_tests_properties(daemon_integration PROPERTIES TIMEOUT 30)

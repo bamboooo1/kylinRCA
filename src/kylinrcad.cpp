@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
 #include <string>
@@ -34,6 +35,8 @@ using kylinrca::Logger;
 using kylinrca::LogLevel;
 using namespace std::chrono_literals;
 
+// systemd 对配置错误不自动重试，修复配置后由管理员重新启动。
+constexpr int config_error = 2;
 std::atomic<bool> stop_requested{false};
 static_assert(std::atomic<bool>::is_always_lock_free);
 
@@ -43,9 +46,10 @@ void request_stop(int)
     stop_requested.store(true, std::memory_order_relaxed);
 }
 
-// daemon 主线程按配置启动采集和分析线程。公共窗口与 Memory 各有期限，到期后复用队列通知 worker。
+// main 将探针目录及各模块配置交给主线程。目录为空时沿用构建路径，模块组合无效返回 2，运行故障返回 1。
+// 公共窗口与 Memory 各有期限，到期后复用队列通知 worker。正常停机返回 0。
 // 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
-int run(const AppConfig& config, const CpuConfig& cpu_config,
+int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const CpuConfig& cpu_config,
         const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config,
         const SyscallConfig& syscall_config)
 {
@@ -53,17 +57,17 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
         !config.enable_io && !config.enable_memory) {
         runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock, I/O or Memory");
-        return 1;
+        return config_error;
     }
 
     // 若配置要求当前构建未提供的探针，在挂载前报错，避免静默降级。
     if (config.enable_lock && KYLINRCA_LOCK_BPF_OBJECT[0] == '\0') {
         runtime_log.log(LogLevel::Error, "lock", "Probe omitted by core-only build; set enable_lock=false");
-        return 1;
+        return config_error;
     }
     if (config.enable_io && KYLINRCA_IO_BPF_OBJECT[0] == '\0') {
         runtime_log.log(LogLevel::Error, "io", "Probe omitted by core-only build; set enable_io=false");
-        return 1;
+        return config_error;
     }
 
     EventQueue queue;//把主线程收到的数据交给分析线程
@@ -83,20 +87,23 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
     }
     const uint64_t started_ns = cpu_monotonic_ns();
 
-    // 对象路径由构建提供，模块回调只补写各自的 Map。
+    // run 只为启用的探针解析路径。安装版只取构建路径中的文件名，打开失败时不回退到开发目录。
+    const auto probe_path = [&](const std::filesystem::path& built) {
+        return bpf_dir.empty() ? built : bpf_dir / built.filename();
+    };
     if ((config.enable_syscall &&
-         !syscall_probe.start("syscall", KYLINRCA_SYSCALL_BPF_OBJECT,
+         !syscall_probe.start("syscall", probe_path(KYLINRCA_SYSCALL_BPF_OBJECT).c_str(),
                               configure_syscall_namespace, consumer, runtime_log)) ||
         (config.enable_cpu &&
-         !cpu_probe.start("cpu", KYLINRCA_CPU_BPF_OBJECT,
+         !cpu_probe.start("cpu", probe_path(KYLINRCA_CPU_BPF_OBJECT).c_str(),
                           configure_cpu_namespace, consumer, runtime_log)) ||
         (config.enable_lock &&
-         !lock_probe.start("lock", KYLINRCA_LOCK_BPF_OBJECT,
+         !lock_probe.start("lock", probe_path(KYLINRCA_LOCK_BPF_OBJECT).c_str(),
                            [](bpf_object* object) { return configure_lock_probe(object, 0); },
                            consumer, runtime_log)) ||
         // I/O 启动时传入设备配置函数，完成 events 接收登记和全部请求生命周期探针挂载。
         (config.enable_io &&
-         !io_probe.start("io", KYLINRCA_IO_BPF_OBJECT,
+         !io_probe.start("io", probe_path(KYLINRCA_IO_BPF_OBJECT).c_str(),
                          [&](bpf_object* object) { return configure_io_probe(object, io_config.device); },
                          consumer, runtime_log)))
         return 1;
@@ -207,8 +214,9 @@ int run(const AppConfig& config, const CpuConfig& cpu_config,
 int main(int argc, char** argv)
 {
     const std::string_view usage =
-        "Usage: kylinrcad [--config PATH] [--cpu-config PATH] [--lock-config PATH]"
+        "Usage: kylinrcad [--bpf-dir DIR] [--config PATH] [--cpu-config PATH] [--lock-config PATH]"
         " [--io-config PATH] [--memory-config PATH] [--syscall-config PATH]\n";
+    std::filesystem::path bpf_dir;
     AppConfig config;
     CpuConfig cpu_config;
     LockConfig lock_config;
@@ -225,7 +233,11 @@ int main(int argc, char** argv)
                 return 0;
             }
             if (i + 1 >= argc) throw std::runtime_error("missing option value");
-            if (option == "--config" && !app_seen) {
+            if (option == "--bpf-dir" && bpf_dir.empty()) {
+                bpf_dir = argv[++i];
+                if (!bpf_dir.is_absolute())
+                    throw std::runtime_error("--bpf-dir requires an absolute directory");
+            } else if (option == "--config" && !app_seen) {
                 config = kylinrca::ConfigManager::load(argv[++i]);
                 app_seen = true;
             } else if (option == "--cpu-config" && !cpu_seen) {
@@ -250,9 +262,9 @@ int main(int argc, char** argv)
     } catch (const std::exception& error) {
         Logger{}.log(LogLevel::Error, "config", error.what());
         std::cerr << usage;
-        return 1;
+        return config_error;
     }
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
-    return run(config, cpu_config, lock_config, io_config, memory_config, syscall_config);
+    return run(bpf_dir, config, cpu_config, lock_config, io_config, memory_config, syscall_config);
 }

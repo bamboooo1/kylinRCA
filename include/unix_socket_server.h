@@ -6,6 +6,7 @@
 #include <atomic>
 #include <string>
 #include <thread>
+#include <sys/stat.h>
 
 class UnixSocketServer {
 public:
@@ -14,8 +15,9 @@ public:
     UnixSocketServer(const UnixSocketServer&) = delete;
     UnixSocketServer& operator=(const UnixSocketServer&) = delete;
 
-    // 主线程启动服务：绑定失败抛异常；已有路径保留，避免覆盖另一进程或普通文件。
+    // 主线程用构造时指定的路径启动监听，持锁回收失效入口；遇到占用或无法确认时抛异常。
     void start();
+    // 主线程停服或启动失败时调用，等待接待线程退出，只清理本实例绑定的入口并释放锁。
     void stop();
 
 private:
@@ -25,7 +27,8 @@ private:
     std::string socket_path_;
     const SnapshotStore& snapshots_;
     int listener_fd_ = -1;
-    bool owns_socket_path_ = false;
+    int lock_fd_ = -1;
+    struct stat bound_socket_{}; // 绑定成功时记录文件身份，避免停服时删除后来替换的路径。
     std::atomic<bool> stopping_{false}; //是一个“是否该收工”的开关，用来通知 Socket 接待线程停止。false	继续接待查询
     std::thread server_thread_;
 };
