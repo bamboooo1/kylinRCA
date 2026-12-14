@@ -1,4 +1,4 @@
-; fio 负载配置：由 check_io_analyzer.py 提供本轮新建 loop 的 filename。
+; fio 负载配置：由验收脚本提供本轮新建 loop 的 filename。
 ; loop 把普通镜像文件映射为块设备，本配置不写入固定的磁盘路径。
 [global]
 ; 使用 Linux 异步 I/O，直接访问目标设备，避免经过该设备的页缓存。

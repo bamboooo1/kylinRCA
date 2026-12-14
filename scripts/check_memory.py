@@ -25,16 +25,16 @@ resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 data = bytearray(size)
 for offset in range(0, size, os.sysconf("SC_PAGE_SIZE")):
     data[offset] = 1
-time.sleep(15)
+time.sleep(float(sys.argv[2]))
 """
 
 
-def available_memory(load_bytes):
-    """在启动负载前检查系统和 cgroup v2 各级余量，返回用于选阈值的 KiB 读数。"""
+def available_memory(load_bytes, minimum_available_mib=1024):
+    """供 Memory 验收检查系统和 cgroup v2 余量，系统余量还需达到场景指定的 MiB 下限。"""
     fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
     total_kib = int(fields["MemTotal"].split()[0])
     available_kib = int(fields["MemAvailable"].split()[0])
-    require(available_kib * 1024 >= max(1024 * MIB, 4 * load_bytes),
+    require(available_kib * 1024 >= max(minimum_available_mib * MIB, 4 * load_bytes),
             "系统可用内存不足以安全运行验证负载")
     cgroup_root = Path("/sys/fs/cgroup")
     for line in Path("/proc/self/cgroup").read_text().splitlines():
@@ -56,21 +56,21 @@ def available_memory(load_bytes):
     return total_kib, available_kib
 
 
-def run_validation(args, output):
-    """顺序驱动四个阶段，保存每次 CLI 查询、阶段证据和退出结果，失败时仍回收子进程。"""
+def run_validation(args, output, *, minimum_available_mib=1024, duration=15, socket_path=None):
+    """供完整和 Pi 验收复用，按给定负载时长、余量和 Socket 跑空闲、告警、恢复与清理。"""
     daemon = workload = None
     result = {"passed": False}
-    socket_path = output / "daemon.sock"
+    socket_path = socket_path or output / "daemon.sock"
     try:
         load_bytes = args.load_mib * MIB
         _, hard_limit = resource.getrlimit(resource.RLIMIT_AS)
         require(hard_limit == resource.RLIM_INFINITY or hard_limit >= load_bytes + 64 * MIB,
                 "当前 RLIMIT_AS 不足以运行验证负载")
-        total_kib, available_kib = available_memory(load_bytes)
+        total_kib, available_kib = available_memory(load_bytes, minimum_available_mib)
         baseline_samples_kib = [available_kib]
         for _ in range(4):
             time.sleep(0.25)
-            _, available_kib = available_memory(load_bytes)
+            _, available_kib = available_memory(load_bytes, minimum_available_mib)
             baseline_samples_kib.append(available_kib)
         baseline_kib = median(baseline_samples_kib)
         load_kib = load_bytes // 1024
@@ -88,12 +88,13 @@ def run_validation(args, output):
         daemon_options = ("--memory-config", str(rules))
         daemon_command = [str(args.build / "kylinrcad"), "--config", str(common), *daemon_options]
         cli = [str(args.build / "kylinrca_client"), "--socket", str(socket_path)]
-        load_command = [sys.executable, "-c", WORKLOAD, str(load_bytes)]
+        load_command = [sys.executable, "-c", WORKLOAD, str(load_bytes), str(duration)]
         result.update(daemon_command=daemon_command, cli=cli, workload_command=load_command,
                       load_mib=args.load_mib, baseline_samples_kib=baseline_samples_kib,
                       baseline_available_kib=baseline_kib, trigger_percent=trigger, recovery_percent=recovery)
 
-        daemon = start_daemon(args.build, output, options=daemon_options)
+        daemon = start_daemon(args.build, output, options=daemon_options,
+                              on_start=lambda process: result.update(daemon_pid=process.pid))
 
         samples = set()
         query_count = 0
@@ -158,9 +159,11 @@ def run_validation(args, output):
 
             idle = wait_for_phase("idle", idle_is_healthy)
             result["idle"] = idle["status"]["memory"]["sample"]
-            available_memory(load_bytes)
+            available_memory(load_bytes, minimum_available_mib)
             with (output / "workload.log").open("w") as log:
                 workload = subprocess.Popen(load_command, stdout=log, stderr=log)
+                result.update(workload_pid=workload.pid, workload_tid=workload.pid,
+                              workload_started_ns=time.monotonic_ns())
 
             def load_is_reported(frame):
                 """仅在独立负载仍运行、系统告警有效且该 PID 有实际 RSS 时通过。"""
@@ -183,6 +186,7 @@ def run_validation(args, output):
                                           if item["pid"] == workload.pid)
             stop_monitor(workload)
             released_ns = time.monotonic_ns()
+            result["workload_stopped_ns"] = released_ns
 
             def load_is_recovered(frame):
                 """恢复需要停止负载后的新鲜有效样本，且报告中的告警已撤下。"""
@@ -211,6 +215,10 @@ def run_validation(args, output):
     finally:
         stop_monitor(workload)
         stop_monitor(daemon)
+        if workload is not None:
+            result.setdefault("workload_stopped_ns", time.monotonic_ns())
+            result["workload_exit"] = workload.returncode
+        result["socket_removed"] = not socket_path.exists()
         save(output / "results.json", result)
 
 
@@ -223,7 +231,7 @@ def main():
     parser.add_argument("--sigint", action="store_true", help="结束时使用 SIGINT")
     args = parser.parse_args()
     if not 32 <= args.load_mib <= 512:
-        parser.error("--load-mib must be between 32 and 512")
+        parser.error("--load-mib 必须在 32 到 512 之间")
     output = Path(tempfile.mkdtemp(prefix="kylinrca-memory-", dir="/tmp"))
     print(f"验证记录 {output}", flush=True)
     run_validation(args, output)

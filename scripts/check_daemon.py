@@ -23,26 +23,11 @@ from check_io_probe import run_io_probe
 from check_lock_probe import run_lock_probe
 from check_lock_rca import run_case as run_lock_rca
 from check_memory import run_validation as run_memory
-from io_validation import validate
+from io_validation import detach_loop_image, validate
+from pi_scenarios import SYSCALL_FAILURE_WORKLOAD, run_pi_core_case
 from validation_common import QueryRecorder, query, read_daemon_reports, require, run, save, start_daemon, stop_monitor
 
 ROOT = Path(__file__).resolve().parents[1]
-
-# I/O 共存场景在独立进程里制造连续的失败调用，供 Socket 按实际 PID 核对告警和恢复。
-SYSCALL_FAILURE_WORKLOAD = """
-import os
-import time
-
-until = time.monotonic() + 3
-while time.monotonic() < until:
-    for _ in range(10):
-        try:
-            os.close(-1)
-        except OSError:
-            pass
-    time.sleep(0.01)
-"""
-
 
 def check_protocol(socket_path):
     """在真实服务上验证错误响应、分段请求和提前断开；最后正常查询确认进程仍可接待。"""
@@ -325,86 +310,6 @@ def run_socket_case(build, run_directory):
 
 
 
-def run_pi_core_case(build, directory):
-    """在具备 BPF 权限的 Pi 上启动核心 daemon，经 CLI 核对负载及结果，失败时保留证据并清理进程。"""
-    directory.mkdir()
-    socket_path = directory / "daemon.sock"
-    (directory / "daemon.conf").write_text(
-        f"socket_path={socket_path}\nwindow_ms=500\n"
-        "enable_syscall=true\nenable_cpu=true\nenable_lock=false\nenable_io=false\n"
-    )
-    summary = {"passed": False, "modules": dict(syscall=True, cpu=True, lock=False, io=False, memory=False)}
-    daemon = None
-    workloads = []
-    try:
-        # 独立探针测试核对原始事件的 PID、TID 和耗时，统一 daemon 的报告按进程聚合。
-        identity = subprocess.run([str(build / "kylinrca_syscall_pid_test")],
-                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
-        (directory / "syscall-events.log").write_text(identity.stdout)
-        require(identity.returncode == 0, "原始 Syscall 事件校验失败")
-        daemon = start_daemon(build, directory, "daemon")
-        baseline = query(socket_path, "status")["data"]
-        syscall_load = subprocess.Popen([sys.executable, "-c",
-            'import os,time\nfd=os.open("/dev/null",os.O_WRONLY)\n'
-            'end=time.monotonic()+6\nwhile time.monotonic()<end:\n'
-            ' os.write(fd,b"x"); time.sleep(.001)\nos.close(fd)'])
-        workloads.append(syscall_load)
-        cpu_load = subprocess.Popen([sys.executable, "-c",
-            'import time\nend=time.monotonic()+6\nwhile time.monotonic()<end:\n sum(range(20000))'])
-        workloads.append(cpu_load)
-        summary["workload_pids"] = {"syscall": syscall_load.pid, "cpu": cpu_load.pid}
-        evidence = {}
-        deadline = time.monotonic() + 8
-        with (directory / "cli-queries.jsonl").open("w") as log:
-            while time.monotonic() < deadline:
-                replies = {}
-                for command in ("status", "top", "report"):
-                    reply = json.loads(run([str(build / "kylinrca_client"),
-                                            "--socket", str(socket_path), command]))
-                    require(reply["ok"] and reply["command"] == command, "CLI 查询失败：" + command)
-                    log.write(json.dumps(reply) + "\n")
-                    replies[command] = reply["data"]
-                status, top, report = (replies[key] for key in ("status", "top", "report"))
-                require(status["pid"] == daemon.pid and status["state"] == "running"
-                        and status["modules"] == summary["modules"], "CLI 模块状态与实际配置不符")
-                require(all(frame[m] is None for frame in (top, report) for m in ("lock", "io")),
-                        "已禁用的模块返回了数据")
-                if report["syscall"] is not None:
-                    for process in report["syscall"]["processes"]:
-                        if process["pid"] == syscall_load.pid:
-                            for entry in process["syscalls"]:
-                                if (entry["name"] == "write" and entry["count"] > 0
-                                        and 0 < entry["avg_duration_ns"] <= entry["max_duration_ns"]):
-                                    evidence["syscall"] = entry
-                if top["cpu"] is not None and report["cpu"] is not None:
-                    for entry in top["cpu"]["items"]:
-                        if (entry["pid"] == entry["tid"] == cpu_load.pid and entry["usage_percent"] > 0
-                                and entry["runtime_valid"] and entry["runtime_ns"] > 0
-                                and status["processed_events"]["cpu"] > 0):
-                            evidence["cpu"] = entry
-                if (len(evidence) == 2 and status["completed_windows"] > baseline["completed_windows"]
-                        and all(status["processed_events"][m] > baseline["processed_events"][m]
-                                for m in evidence)):
-                    break
-                time.sleep(.2)
-            else:
-                raise RuntimeError("未取得两个目标负载的有效分析结果，查看 CLI 查询日志")
-        for workload in workloads:
-            require(workload.wait(timeout=10) == 0, "轻量负载执行失败")
-        daemon.send_signal(signal.SIGTERM)
-        require(daemon.wait(timeout=10) == 0 and not socket_path.exists(), "daemon 退出或 Socket 清理失败")
-        summary.update(passed=True, evidence=evidence, status=status, socket_removed=True)
-    except BaseException as error:
-        summary["error"] = f"{type(error).__name__}: {error}"
-        raise
-    finally:
-        for workload in workloads:
-            stop_monitor(workload)
-        stop_monitor(daemon)
-        save(directory / "summary.json", summary)
-    return summary
-
-
 def run_io_case(output, args):
     """执行一轮真实验收并返回结果字典。
 
@@ -572,15 +477,10 @@ def run_io_case(output, args):
         for process in workloads:
             stop_monitor(process)
         try:
-            if loop:
-                run(["losetup", "--detach", loop])
-                for _ in range(50):
-                    if not run(["losetup", "--associated", str(image)]):
-                        break
-                    time.sleep(.1)
-                else:
-                    raise RuntimeError("loop remains associated; image retained")
-            shutil.rmtree(temp)
+            if image.exists():
+                detach_loop_image(image)
+            else:
+                temp.rmdir()
             metadata["cleanup_complete"] = True
         except BaseException as error:
             metadata.update(passed=False, cleanup_error=str(error))
