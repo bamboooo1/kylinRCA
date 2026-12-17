@@ -129,23 +129,23 @@ std::string diagnosis_markdown(const DiagnosisReport& report)
 {
     std::ostringstream output;
     set_report_precision(output);
-    output << "# KylinRCA diagnosis report\n\n"
-           << "- **Snapshot ID** " << report.snapshot_id << '\n'
-           << "- **Updated (ns)** " << report.updated_ns << '\n'
-           << "- **Final** " << report.final << "\n\n";
+    output << "# 服务端诊断报告\n\n"
+           << "- **快照编号** " << report.snapshot_id << '\n'
+           << "- **更新时间（纳秒）** " << report.updated_ns << '\n'
+           << "- **是否为最终报告** " << (report.final ? "是" : "否") << "\n\n";
     if (report.diagnoses.empty())
-        output << "No active diagnoses.\n";
+        output << "当前无告警。\n";
     for (const auto& diagnosis : report.diagnoses) {
         output << "## " << diagnosis.type << "\n\n"
-               << "- **Target** `" << target_name(diagnosis.target_kind) << '`';
+               << "- **诊断对象** `" << target_name(diagnosis.target_kind) << '`';
         for (const auto& [name, value] : diagnosis.target_identity) {
             output << " `" << name << '=';
             write_value(output, value);
             output << '`';
         }
-        output << "\n- **Window (ns)** " << diagnosis.window_start_ns << " to "
-               << diagnosis.window_end_ns << "\n- **Confidence** " << confidence_name(diagnosis.confidence)
-               << "\n\n| Evidence | Value |\n| --- | --- |\n";
+        output << "\n- **证据窗口（纳秒）** " << diagnosis.window_start_ns << " 至 "
+               << diagnosis.window_end_ns << "\n- **置信度** " << confidence_name(diagnosis.confidence)
+               << "\n\n| 证据字段 | 值 |\n| --- | --- |\n";
         for (const auto& [name, value] : diagnosis.evidence) {
             output << "| `" << name << "` | `";
             write_value(output, value);

@@ -10,19 +10,38 @@
 
 - AF_UNIX、SOCK_STREAM，一次连接发送一个请求并读取一个响应，随后服务端关闭连接。
 - 请求区分大小写，以一个 LF（`\n`）结束：`status\n`、`top\n`、`report\n`、`report-markdown\n`。
-  不接受参数、空格或 CRLF；最多 64 字节，包含 LF。只处理第一行，其后内容忽略。
+  不接受参数、空格或 CRLF。首行最多 64 字节（含 LF），按字节计数。首行后的内容仅丢弃，
+  不计入长度，也不产生第二条响应。
 - 请求可以分多次发送；响应也可能分多次收到，不能把一次 recv 当成消息边界。
 - 响应是 UTF-8 单行 JSON，以 LF 结束；客户端读取到 LF 即取得完整响应。
 - 成功：`{"ok":true,"command":"status","data":{...}}`。
 - Markdown 的多行正文封装在 `report-markdown` 响应的 `data.markdown` 字符串中。
   CLI 使用 `report --format markdown` 请求并解码正文。默认 `report` 和显式 `--format json` 使用原来的 JSON 查询。
 - 空命令或未知命令：`{"ok":false,"error":"unknown_command"}`。
-- 超长命令：`{"ok":false,"error":"request_too_long"}`。
-- 不完整请求在断开或收发等待约 1 秒没有进展时关闭。发送使用 MSG_NOSIGNAL，
-  对方提前断开不会因 SIGPIPE 终止 daemon。
+- 前 64 字节内没有 LF 时，立即返回 `{"ok":false,"error":"request_too_long"}`。
+  例如 63 个 `x` 加 LF 长度合规，返回 `unknown_command`。64 个 `x` 已超限，无需继续等 LF。
+- 接通后有 1 秒收齐首行，响应准备好后另有 1 秒将整条响应写入 Socket。两段分别按单调时钟计时，
+  分段收发不会重置期限。请求超时直接关闭连接，响应超时可能只收到部分数据，缺少 LF 表示响应不完整。
+  发送使用 MSG_NOSIGNAL，对方提前断开不会因 SIGPIPE 终止 daemon。
 
 服务端一个线程依次处理客户端，监听等待队列设置为 8。慢客户端可能使其他查询排队，
-不阻止分析线程发布新快照。协议没有订阅和长连接。
+不阻止分析线程发布新快照。排队时间和报告生成时间不计入上述收发期限。
+CLI 的单次收发等待超时仍为 3 秒。协议没有订阅和长连接。
+
+## CLI 退出码与输出
+
+| 退出码 | 含义 | 输出 |
+| --- | --- | --- |
+| `0` | 查询成功或显示帮助 | 标准输出为一行 JSON、Markdown 正文或帮助信息，标准错误为空 |
+| `1` | 连接、收发、协议或输出失败 | 标准错误说明原因，服务端返回的错误码原样保留 |
+| `2` | 命令或选项不合法，包括空路径和超长路径 | 标准错误显示原因和用法，标准输出为空 |
+
+Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在，或没有进程监听时，
+客户端会在标准错误中显示路径并提示检查 `kylinrcad`。
+
+客户端收到 LF 后才检查响应外层结构和命令回显，Markdown 还需成功解码才会输出。
+服务端报错、响应截断或等待超时时，标准输出为空。如果管道读端提前关闭或重定向目标空间不足，
+已写入的内容可能不完整，脚本应同时检查客户端退出码。
 
 ## status
 
@@ -103,8 +122,23 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
 `medium` 表示已观察到异常，归因或部分旁证仍有限，例如仅有 CPU 使用率、Syscall 负返回值或 I/O 窗口出现拒收。
 `low` 表示异常成立但观察不到可归因的对象。无效 CPU runtime 保留 `runtime_valid=false`，统一证据中省略时长。
 
-`report --format markdown` 从同一份诊断快照输出对象、窗口、置信度和证据。
-分开查询 JSON 和 Markdown 时，用 JSON 的 `snapshot_id` 与 Markdown 的 `Snapshot ID` 核对是否同一批次。
+`report --format markdown` 输出《服务端诊断报告》。标题和标签使用中文，异常类型、诊断对象类型、
+置信度、对象标识字段和证据字段与 JSON 保持一致。没有告警时显示“当前无告警”。
+分开查询两种格式时，用 JSON 的 `snapshot_id` 与 Markdown 的“快照编号”核对是否同一批次。
+
+### JSON 与 Markdown 对照
+
+固定快照回归和 Memory 实采共用 `scripts/validation_common.py` 的报告校验逻辑。编号相同时，
+核对更新时间、最终报告标记和告警数量，再逐条核对异常类型、诊断对象、证据窗口、置信度及全部证据。
+例如证据中的布尔值 `true` 与数字 `1` 视为不同。JSON 中 `diagnoses` 为空数组时，
+Markdown 正文只能显示“当前无告警。”。
+
+- 固定快照回归期间不发布新快照，两种格式的编号必须相同。跨窗用例会主动在两次查询之间发布新快照，
+  验证旧 JSON 不会与新 Markdown 比较。
+- `scripts/check_memory.py` 在空闲、负载、恢复三个阶段分别取样。若查询跨越快照，
+  脚本会在阶段时限内重新取样。同批内容有差异时立即报错。
+  验收目录中 `results.json` 的 `report_checks` 记录每次对照的阶段及两个编号。
+  可用编号在 `queries.jsonl` 查找 JSON，并与各阶段保存的 `idle.md`、`load.md`、`recovered.md` 核对。
 
 ### 标准输出迁移
 
@@ -165,6 +199,48 @@ Linux 数据报探测返回 `ECONNREFUSED` 且设备号、inode 未变时，删�
 其他程序已经绑定但尚未监听的入口、正在监听的入口、普通文件和符号链接都会保留。
 正常退出或绑定后启动失败时，同样核对文件身份再清理，保留父目录。
 
+## 慢连接回归
+
+运行 `ctest --test-dir build -R '^daemon_integration$' -V` 可查看四种慢连接的等待时间。
+测试使用正式的 Socket 服务和快照仓库。客户端只发出部分请求，或请求 8 MiB 测试报告后停止读取。
+持续慢发和慢读场景每隔 220 ms 分别发送 1 字节或读取最多 256 KiB。保持慢连接打开，
+先发布两次快照，再用另一条连接查询 `status`，核对进程 PID 和最新窗口计数。
+
+本地 x86_64 单次回归记录如下。计时从发出不完整请求或观察到报告首字节开始，包含两次发布耗时。
+
+| 场景 | 发布两次快照 | 至排队的 status 完成 |
+| --- | ---: | ---: |
+| 请求未写完 | 1.9 ms | 1.002 s |
+| 不读响应 | 5.4 ms | 1.002 s |
+| 持续慢发 | 1.9 ms | 1.000 s |
+| 持续慢读 | 2.3 ms | 1.001 s |
+
+另用仅启用 Memory 的 `kylinrcad` 和正式 CLI 验证，公共窗口为 200 ms。
+在请求未写完、持续慢发两次等待期间，同一 PID 的 `completed_windows` 依次从 0 增至 5、再增至 10。
+
+## 连续 1000 次 CLI 查询
+
+先启动服务，再将实际路径传给压测脚本。以下示例查询由 root 启动的服务。
+两轮实测结果、逐次记录和已安装服务的负载复测命令见 [W6 IPC 验收](w6-ipc/README.md)。
+
+```bash
+sudo python3 -B scripts/check_ipc.py --socket /run/kylinrca/kylinrca.sock --client build/kylinrca_client
+```
+
+默认顺序执行 250 轮，每轮依次运行 `status`、`top`、`report`、`report --format markdown`。
+每次启动一个客户端，单次进程限时 5 秒。失败后继续下一条，不重试。可用 `--rounds 2` 做短测。
+脚本不会启动或停止服务。异常连接用例在 `daemon_integration` 中单独执行。
+
+脚本打印本次记录目录，也可用 `--output` 指定一个尚不存在的目录。
+`queries.jsonl` 按序记录命令、耗时、退出码、快照编号及错误。耗时从启动 CLI 到读完输出并回收进程，
+超时或无法启动时退出码为空。`results.json` 保存失败序号、首末状态和每条命令的成功数、失败数、
+P95 及最大耗时。P95 包含失败尝试，取耗时升序排列后第 ⌈0.95 × 次数⌉ 个值。
+
+另做受控负载验收时，先在外部运行对应负载，再加上例如 `--require-events syscall cpu`。
+此时首末 `status` 之间至少要推进两个公共窗口，且两个模块的累计事件数均需增加。
+若固定轮数用时过短，可在这次独立验证中增加 `--rounds`。仅启用 Memory 时没有 BPF 事件计数，
+可查看快照编号和窗口进度。任何请求失败或指定的进度检查未通过，脚本都返回 1。
+
 ## 提交前完整验证
 
 在 Ubuntu 的完整构建上运行综合功能回归：
@@ -196,7 +272,8 @@ sudo python3 -B scripts/check_daemon.py --build build-core --suite pi-core
 - CPU 压力期间以 `status.sampling.cpu` 和 `cpu_scheduling_evidence_valid` 核对连续已发布窗口，
   并覆盖停载后结算的第一个窗口。同批报告用于匹配真实负载 PID/TID、runtime 和有效恢复窗。
   该状态反映相邻 CPU 快照中特定错误计数汇总是否发生变化。CPU 原始专项提供逐项内核计数，
-  Socket 压力记录本身没有累计明细。
+  `check_daemon.py` 的 CPU 压力场景仅记录该场景所需的证据。
+  `check_ipc.py` 在每次 `status` 的逐条记录中保存窗口及四类累计事件计数。
 - `python3 -B scripts/check_memory.py --build build` 可以普通用户执行 Memory 实采。256 MiB 为默认测试负载上限，
   测试阈值按读到的空闲余量计算。日志随临时路径输出，超时详见对应的 `results.json`。
 - `pi-core` 适用于 Core-only 构建的核心采集检查。目标 ARM64 内核和实机部署证据见 [树莓派部署](pi_capability.md#当前部署与验收)。

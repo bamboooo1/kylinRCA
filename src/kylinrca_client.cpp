@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <charconv>
+#include <csignal>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -48,29 +49,35 @@ Options parse_options(int argc, char* argv[])
             options.help = true;
         } else if (arg == "--socket") {
             if (socket_specified)
-                throw std::invalid_argument("--socket may only be specified once");
+                throw std::invalid_argument("--socket 只能指定一次");
             if (++i == argc || argv[i][0] == '\0')
-                throw std::invalid_argument("--socket requires a path");
+                throw std::invalid_argument("--socket 后需要指定非空路径");
             options.socket_path = argv[i];
             socket_specified = true;
         } else if (arg == "--format") {
-            if (format_specified || ++i == argc)
-                throw std::invalid_argument("--format requires one value and may only be specified once");
+            if (format_specified)
+                throw std::invalid_argument("--format 只能指定一次");
+            if (++i == argc)
+                throw std::invalid_argument("--format 后需要指定输出格式（json 或 markdown）");
             const std::string_view format(argv[i]);
             if (format != "json" && format != "markdown")
-                throw std::invalid_argument("Expected json or markdown for --format");
+                throw std::invalid_argument("--format 的值只能是 json 或 markdown");
             options.markdown = format == "markdown";
             format_specified = true;
         } else if (options.command.empty() && (arg == "status" || arg == "top" || arg == "report")) {
             options.command = arg;
         } else {
-            throw std::invalid_argument("Unexpected argument: " + std::string(arg));
+            throw std::invalid_argument("无法识别或多余的参数：" + std::string(arg));
         }
     }
     if (!options.help && options.command.empty())
-        throw std::invalid_argument("Expected one of status, top, or report");
+        throw std::invalid_argument("请指定查询命令（status、top 或 report）");
     if (format_specified && options.command != "report")
-        throw std::invalid_argument("--format is only supported by report");
+        throw std::invalid_argument("只有 report 命令支持 --format 选项");
+    // 文件系统路径还要给末尾的空字符留一个字节。
+    if (options.socket_path.size() >= sizeof(sockaddr_un::sun_path))
+        throw std::invalid_argument("--socket 路径过长，最多允许 " +
+                                    std::to_string(sizeof(sockaddr_un::sun_path) - 1) + " 字节");
     return options;
 }
 
@@ -81,7 +88,7 @@ struct QuerySocket {
     QuerySocket()  // 创建一个 Unix Socket，SOCK_CLOEXEC 表示在执行其他程序时自动关闭这个连接编号
     {
         if (fd < 0)
-            throw std::system_error(errno, std::generic_category(), "Cannot create Unix socket");
+            throw std::system_error(errno, std::generic_category(), "无法创建 Unix Socket");
     }
 
     ~QuerySocket() { close(fd); }
@@ -104,9 +111,9 @@ void send_request(int fd, const std::string& command)
         if (written < 0 && errno == EINTR)
             continue;
         if (written < 0)
-            throw std::system_error(errno, std::generic_category(), "Cannot send query to kylinrcad");
+            throw std::system_error(errno, std::generic_category(), "无法发送查询到服务端");
         if (written == 0)
-            throw std::runtime_error("Connection closed while sending query to kylinrcad");
+            throw std::runtime_error("发送查询到服务端的过程中连接被关闭");
         sent += static_cast<std::size_t>(written);
     }
 }
@@ -125,11 +132,11 @@ std::string receive_response(int fd)
         if (received < 0 && errno == EINTR)
             continue;
         if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-            throw std::runtime_error("Timed out waiting for a response from kylinrcad");
+            throw std::runtime_error("等待服务端响应超时");
         if (received < 0)
-            throw std::system_error(errno, std::generic_category(), "Cannot read response from kylinrcad");
+            throw std::system_error(errno, std::generic_category(), "无法从服务端读取响应");
         if (received == 0)
-            throw std::runtime_error("kylinrcad closed the connection before sending a complete response");
+            throw std::runtime_error("服务端在发送完整响应前关闭了连接");
 
         const std::string_view chunk(buffer, static_cast<std::size_t>(received));
         const auto newline = chunk.find('\n');
@@ -144,8 +151,6 @@ std::string query_daemon(const Options& options, const std::string& command)
 {
     sockaddr_un address{}; //创建一个用来保存 Unix Socket 地址的结构体
     address.sun_family = AF_UNIX; //告诉 Linux 这是一个本机 Unix Socket 地址。
-    if (options.socket_path.size() >= sizeof(address.sun_path))
-        throw std::runtime_error("Socket path is too long: " + options.socket_path);
     //将命令行指定的路径复制到地址结构体中。注意要加上结尾的 '\0'，所以长度要 +1。
     std::memcpy(address.sun_path, options.socket_path.c_str(), options.socket_path.size() + 1);
 
@@ -153,13 +158,13 @@ std::string query_daemon(const Options& options, const std::string& command)
     const timeval timeout{3, 0};
     if (setsockopt(connection.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0 ||
         setsockopt(connection.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
-        throw std::system_error(errno, std::generic_category(), "Cannot set Unix socket timeout");
+        throw std::system_error(errno, std::generic_category(), "无法设置 Unix Socket 收发超时");
 
     if (connect(connection.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0) {
         const int error = errno;
-        std::string message = "Cannot connect to Unix socket '" + options.socket_path + '\'';
+        std::string message = "无法连接 Unix Socket '" + options.socket_path + '\'';
         if (error == ENOENT || error == ECONNREFUSED)
-            message += " (is kylinrcad running?)";
+            message += "，请确认 kylinrcad 是否正在运行";
         throw std::system_error(error, std::generic_category(), message);
     }
 
@@ -174,13 +179,13 @@ std::string decode_markdown(std::string_view encoded)
     for (std::size_t index = 0; index < encoded.size(); ++index) {
         const auto letter = static_cast<unsigned char>(encoded[index]);
         if (letter == '"' || letter < 0x20)
-            throw std::runtime_error("Invalid Markdown string from kylinrcad");
+            throw std::runtime_error("服务端返回的 Markdown 字符串中含有未转义的双引号或控制字符");
         if (letter != '\\') {
             decoded += static_cast<char>(letter);
             continue;
         }
         if (++index == encoded.size())
-            throw std::runtime_error("Incomplete Markdown escape from kylinrcad");
+            throw std::runtime_error("服务端返回的 Markdown 字符串末尾的转义序列不完整");
         switch (encoded[index]) {
         case '"': decoded += '"'; break;
         case '\\': decoded += '\\'; break;
@@ -193,12 +198,12 @@ std::string decode_markdown(std::string_view encoded)
             const auto parsed = std::from_chars(code.data(), code.data() + code.size(), character, 16);
             if (code.size() != 4 || parsed.ec != std::errc{} ||
                 parsed.ptr != code.data() + code.size() || character >= 0x20)
-                throw std::runtime_error("Invalid Markdown control character from kylinrcad");
+                throw std::runtime_error("服务端返回的 Markdown 字符串中含有无效的控制字符转义序列");
             decoded += static_cast<char>(character);
             index += 4;
             break;
         }
-        default: throw std::runtime_error("Invalid Markdown escape from kylinrcad");
+        default: throw std::runtime_error("服务端返回的 Markdown 字符串中含有不支持的转义序列");
         }
     }
     return decoded;
@@ -214,32 +219,29 @@ void print_response(std::string_view response, const std::string& command, bool 
         response.substr(response.size() - 2) == "\"}") //末尾两个字符是"}。
         { 
         const auto error = response.substr(error_prefix.size(), response.size() - error_prefix.size() - 2); //提取出 unknown_command
-        throw std::runtime_error("kylinrcad returned an error: " + std::string(error));
+        throw std::runtime_error("服务端返回错误: " + std::string(error));
     }
 
     //成功响应的预期开头：{"ok":true,"command":"status","data":{
     const std::string success_prefix = "{\"ok\":true,\"command\":\"" + command + "\",\"data\":{";
     if (response.substr(0, success_prefix.size()) != success_prefix ||
         response.size() < success_prefix.size() + 2 || response.substr(response.size() - 2) != "}}")
-        throw std::runtime_error("Unexpected response format from kylinrcad");
+        throw std::runtime_error("服务端返回的响应格式不符合预期");
 
     if (markdown) {
         constexpr std::string_view field = "\"markdown\":\"";
         const auto data = response.substr(success_prefix.size(), response.size() - success_prefix.size() - 2);
         if (data.size() <= field.size() || data.substr(0, field.size()) != field || data.back() != '"')
-            throw std::runtime_error("Unexpected Markdown response format from kylinrcad");
+            throw std::runtime_error("服务端返回的 Markdown 响应格式不符合预期");
         std::cout << decode_markdown(data.substr(field.size(), data.size() - field.size() - 1));
     } else {
         std::cout << response << '\n';
     }
-    std::cout << std::flush;
-    if (!std::cout)
-        throw std::runtime_error("Cannot write query result to standard output");
 }
 
 }
 
-// 客户端入口负责串起参数、查询和终端输出。参数错误退出码为 2，查询或输出失败为 1。
+// 客户端入口负责串起参数、查询和输出。成功返回 0，查询或输出失败返回 1，参数错误返回 2。
 int main(int argc, char* argv[])
 {
     /*
@@ -251,6 +253,8 @@ int main(int argc, char* argv[])
     false             // help，是否显示帮助
     };
     */
+    // 管道读端提前关闭时，让写入失败交给下面的输出检查，避免进程被 SIGPIPE 直接终止。
+    std::signal(SIGPIPE, SIG_IGN);
     try {
         const auto options = parse_options(argc, argv);
         if (options.help)
@@ -259,6 +263,9 @@ int main(int argc, char* argv[])
             const std::string command = options.markdown ? "report-markdown" : options.command;
             print_response(query_daemon(options, command), command, options.markdown);
         }
+        // 帮助和查询结果都可能留在缓冲区，刷新后才能确认标准输出是否写入成功。
+        if (!std::cout.flush())
+            throw std::runtime_error("无法写入标准输出，请检查管道或重定向目标");
         return 0;
     } catch (const std::invalid_argument& error) {
         std::cerr << "kylinrca_client: " << error.what() << '\n';

@@ -1,0 +1,178 @@
+{
+  "run": "w6-ipc-gug252_s",
+  "date": "2026-12-17",
+  "base_commit": "527891317fb48cdb649efd629211beeb64b82cd1",
+  "window_ms": 200,
+  "summary": {
+    "passed": true,
+    "daemon_pid": 92959,
+    "baseline_seconds": 19.731,
+    "baseline": true,
+    "workload_pids": [
+      94075,
+      94076
+    ],
+    "load_seconds": 49.887,
+    "workloads_alive_at_finish": true,
+    "load": true,
+    "daemon_exit": 0,
+    "socket_removed": true
+  },
+  "baseline": {
+    "passed": true,
+    "rounds": 250,
+    "total": 1000,
+    "success": 1000,
+    "failed": 0,
+    "failed_sequences": [],
+    "commands": {
+      "status": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 7.030386,
+        "max_ms": 9.335343
+      },
+      "top": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 6.829422,
+        "max_ms": 15.19909
+      },
+      "report": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 60.089836,
+        "max_ms": 123.317444
+      },
+      "report --format markdown": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 6.904186,
+        "max_ms": 19.483921
+      }
+    },
+    "first_status": {
+      "pid": 92959,
+      "started_ns": 22230296957320,
+      "snapshot_id": 0,
+      "completed_windows": 0,
+      "processed_events": {
+        "syscall": 0,
+        "cpu": 0,
+        "lock": 0,
+        "io": 0
+      },
+      "modules": {
+        "syscall": true,
+        "cpu": true,
+        "lock": false,
+        "io": false,
+        "memory": false
+      }
+    },
+    "last_status": {
+      "pid": 92959,
+      "started_ns": 22230296957320,
+      "snapshot_id": 90,
+      "completed_windows": 90,
+      "processed_events": {
+        "syscall": 286755,
+        "cpu": 70074,
+        "lock": 0,
+        "io": 0
+      },
+      "modules": {
+        "syscall": true,
+        "cpu": true,
+        "lock": false,
+        "io": false,
+        "memory": false
+      }
+    },
+    "require_events": [],
+    "progress_errors": [],
+    "same_snapshot_pairs": 176,
+    "cross_snapshot_pairs": 74,
+    "queries_sha256": "f3253eea30ad5cf47aa9702653d41f4dc22bc95ed3e6808380184de3fc842925"
+  },
+  "load": {
+    "passed": true,
+    "rounds": 250,
+    "total": 1000,
+    "success": 1000,
+    "failed": 0,
+    "failed_sequences": [],
+    "commands": {
+      "status": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 5.485558,
+        "max_ms": 7.912697
+      },
+      "top": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 5.540673,
+        "max_ms": 7.895874
+      },
+      "report": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 96.810086,
+        "max_ms": 169.904603
+      },
+      "report --format markdown": {
+        "success": 250,
+        "failed": 0,
+        "p95_ms": 5.389711,
+        "max_ms": 6.838725
+      }
+    },
+    "first_status": {
+      "pid": 92959,
+      "started_ns": 22230296957320,
+      "snapshot_id": 93,
+      "completed_windows": 93,
+      "processed_events": {
+        "syscall": 299410,
+        "cpu": 73175,
+        "lock": 0,
+        "io": 0
+      },
+      "modules": {
+        "syscall": true,
+        "cpu": true,
+        "lock": false,
+        "io": false,
+        "memory": false
+      }
+    },
+    "last_status": {
+      "pid": 92959,
+      "started_ns": 22230296957320,
+      "snapshot_id": 325,
+      "completed_windows": 325,
+      "processed_events": {
+        "syscall": 881242,
+        "cpu": 288224,
+        "lock": 0,
+        "io": 0
+      },
+      "modules": {
+        "syscall": true,
+        "cpu": true,
+        "lock": false,
+        "io": false,
+        "memory": false
+      }
+    },
+    "require_events": [
+      "syscall",
+      "cpu"
+    ],
+    "progress_errors": [],
+    "same_snapshot_pairs": 46,
+    "cross_snapshot_pairs": 204,
+    "queries_sha256": "9f3791d65b30d51b89e7196b35478bf19b53a9dda02bf6001dd486d01bb20c64"
+  }
+}
