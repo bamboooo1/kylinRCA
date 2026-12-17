@@ -1,6 +1,7 @@
 """从项目根目录或其他工作目录安装、更新、卸载 kylinrcad。指定 --root 可离线检查文件布局。"""
 
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
@@ -12,6 +13,7 @@ SHARE = Path("usr/local/share/kylinrca")
 MANIFEST = SHARE / "installed.txt"
 BPF = Path("usr/local/lib/kylinrca/bpf")
 CONFIG = Path("etc/kylinrca")
+REPORTS = Path("var/log/kylinrca")
 MODULES = ("syscall", "cpu", "lock", "io", "memory")
 
 
@@ -32,17 +34,32 @@ def files(build, core):
 
 
 def publish(path, content, mode):
-    """安装时把内容写到目标目录下的临时文件，再原子替换，避免覆盖正在运行的可执行文件。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        temporary = Path(out.name)
-        try:
+    """安装时在已准备好的父目录写临时文件，关闭成功后设置权限并原子替换目标，失败时清理临时文件。"""
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(out.name)
+    try:
+        with out:
             out.write(content)
-            out.flush()
-            temporary.chmod(mode)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        temporary.chmod(mode)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def path_conflict(path, purpose, expected):
+    """预检查出冲突时，根据占用路径、用途和预期类型生成异常。优先识别链接，避免误导用户移动链接目标。"""
+    if path.is_symlink():
+        actual = "符号链接"
+    elif path.is_dir():
+        actual = "目录"
+    elif path.is_file():
+        actual = "普通文件"
+    else:
+        actual = "特殊文件"
+    return ValueError(
+        f"{purpose}路径冲突。\n冲突路径：{path}\n期望类型：{expected}\n实际类型：{actual}\n"
+        "请先核对来源和用途，确认可以移动后，将冲突项移至其他路径备份，再重新执行原命令。"
+    )
 
 
 def manage(root, build):
@@ -50,12 +67,20 @@ def manage(root, build):
     live = root == Path("/")
     manifest = root / MANIFEST
     previous = set()
-    # 离线根目录也可能已有符号链接，写入和卸载都不能越过指定目录。
-    if not live:
-        for directory in {p.parent for p in files(PROJECT, False)} | {SHARE, CONFIG, Path("var/log/kylinrca")}:
+    # 离线操作不能越过指定目录。安装时逐级检查，报出真正被占用的父路径。
+    directories = {p.parent for p in files(PROJECT, False)} | {SHARE, CONFIG, REPORTS}
+    for directory in sorted(directories):
+        if not live:
             (root / directory).resolve().relative_to(root)
-    if manifest.is_symlink():
-        raise ValueError(f"安装清单不能是符号链接：{manifest}")
+        if build:
+            path = root
+            for part in directory.parts:
+                path /= part
+                if os.path.lexists(path) and not path.is_dir():
+                    purpose = "配置目录" if path == root / CONFIG else "安装目录"
+                    raise path_conflict(path, purpose, "目录")
+    if manifest.is_symlink() or (manifest.exists() and not manifest.is_file()):
+        raise path_conflict(manifest, "安装清单", "普通文件")
     if manifest.exists():
         previous = {Path(line) for line in manifest.read_text().splitlines()}
         if not previous or not previous.issubset(files(PROJECT, False)):
@@ -73,27 +98,23 @@ def manage(root, build):
         for target, (source, _) in current.items():
             if not source.is_file():
                 raise ValueError(f"缺少安装来源：{source}")
-            if target not in previous and os.path.lexists(root / target):
-                raise ValueError(f"已有未登记文件，请先核对：{root / target}")
-        # systemd 在创建 LogsDirectory 之前就可能打开标准输出，首次启动前须先备好报告目录。
-        reports = root / "var/log/kylinrca"
-        reports.mkdir(mode=0o750, parents=True, exist_ok=True)
-        report = reports / "diagnoses.ndjson"
-        if not os.path.lexists(report):
-            report.touch(mode=0o640, exist_ok=False)
-        elif report.is_symlink() or not report.is_file():
-            raise ValueError(f"诊断输出必须是普通文件：{report}")
-        for target, (source, permissions) in current.items():
-            publish(root / target, source.read_bytes(), permissions)
-        for module in ("kylinrca", *MODULES):
-            config = root / CONFIG / (module + ".conf")
-            if os.path.lexists(config):
-                continue
-            contents = (root / SHARE / "examples" / (config.name + ".example")).read_bytes()
-            if core and module == "kylinrca":
-                contents = contents.replace(b"enable_lock=true", b"enable_lock=false")
-                contents = contents.replace(b"enable_io=true", b"enable_io=false")
-            publish(config, contents, 0o640)
+            path = root / target
+            if os.path.lexists(path):
+                if target not in previous:
+                    raise path_conflict(path, "未登记文件", "空闲路径（禁止覆盖未登记文件）")
+                if path.is_symlink() or not path.is_file():
+                    raise path_conflict(path, "已登记文件", "普通文件")
+        configs = [root / CONFIG / (module + ".conf") for module in ("kylinrca", *MODULES)]
+        for config in configs:
+            if os.path.lexists(config) and not config.is_file():
+                raise path_conflict(config, "配置文件", "普通文件")
+        report = root / REPORTS / "diagnoses.ndjson"
+        if os.path.lexists(report) and (report.is_symlink() or not report.is_file()):
+            raise path_conflict(report, "诊断报告", "普通文件")
+        # 所有路径检查通过后再创建目录。systemd 启动前还需准备好标准输出文件。
+        for directory in directories - {REPORTS}:
+            (root / directory).mkdir(parents=True, exist_ok=True)
+        report.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
     elif not previous:
         print("未找到安装清单，未删除任何文件")
         return
@@ -101,13 +122,35 @@ def manage(root, build):
         subprocess.run(["systemctl", "stop", UNIT], check=True)
         subprocess.run(["systemctl", "disable", UNIT], check=True)
 
-    # 降级到核心构建时只移除旧清单登记过的可选探针，卸载同样不扫描目录删除文件。
-    for target in previous.difference(current):
-        (root / target).unlink(missing_ok=True)
-    if build:
-        publish(manifest, "".join(f"{path}\n" for path in sorted(current)).encode(), 0o644)
-    else:
-        manifest.unlink()
+    # 清单发布前若发生异常，逆序删除本次新增的文件。更新时不撤销旧清单内的文件替换。
+    with ExitStack() as rollback:
+        if build:
+            if not os.path.lexists(report):
+                report.touch(mode=0o640, exist_ok=False)
+                rollback.callback(report.unlink, missing_ok=True)
+            for target, (source, permissions) in current.items():
+                path = root / target
+                publish(path, source.read_bytes(), permissions)
+                if target not in previous:
+                    rollback.callback(path.unlink, missing_ok=True)
+            for config in configs:
+                if os.path.lexists(config):
+                    continue
+                contents = (root / SHARE / "examples" / (config.name + ".example")).read_bytes()
+                if core and config.name == "kylinrca.conf":
+                    contents = contents.replace(b"enable_lock=true", b"enable_lock=false")
+                    contents = contents.replace(b"enable_io=true", b"enable_io=false")
+                publish(config, contents, 0o640)
+                rollback.callback(config.unlink, missing_ok=True)
+
+        # 降级到核心构建时只移除旧清单登记过的可选探针，卸载同样不扫描目录删除文件。
+        for target in previous.difference(current):
+            (root / target).unlink(missing_ok=True)
+        if build:
+            publish(manifest, "".join(f"{path}\n" for path in sorted(current)).encode(), 0o644)
+            rollback.pop_all()
+        else:
+            manifest.unlink()
     if live:
         subprocess.run(["systemctl", "daemon-reload"], check=True)
     print("安装完成，已有配置保留，启动或更新运行中的服务请执行 systemctl restart kylinrcad"
