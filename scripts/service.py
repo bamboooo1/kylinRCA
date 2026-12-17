@@ -5,7 +5,9 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import uuid
 
 PROJECT = Path(__file__).resolve().parents[1]
 UNIT = "kylinrcad.service"
@@ -62,6 +64,13 @@ def path_conflict(path, purpose, expected):
     )
 
 
+def restore(backup, path):
+    """回滚栈用旧硬链接恢复目标。替换失败则保留备份，异常中包含两个路径。"""
+    backup.replace(path)
+    # 若尚未更新，两个名字仍指向同一 inode，replace 不会移走备份名。
+    backup.unlink(missing_ok=True)
+
+
 def manage(root, build):
     """命令入口传入目标根目录和可选构建目录。先检查来源和已登记文件，再更新或停服卸载，离线时不操作宿主服务。"""
     live = root == Path("/")
@@ -99,11 +108,13 @@ def manage(root, build):
             if not source.is_file():
                 raise ValueError(f"缺少安装来源：{source}")
             path = root / target
-            if os.path.lexists(path):
-                if target not in previous:
-                    raise path_conflict(path, "未登记文件", "空闲路径（禁止覆盖未登记文件）")
-                if path.is_symlink() or not path.is_file():
-                    raise path_conflict(path, "已登记文件", "普通文件")
+            if os.path.lexists(path) and target not in previous:
+                raise path_conflict(path, "未登记文件", "空闲路径（禁止覆盖未登记文件）")
+        # 降级时要移除的探针也要检查，避免备份意外出现的链接。
+        for target in previous:
+            path = root / target
+            if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
+                raise path_conflict(path, "已登记文件", "普通文件")
         configs = [root / CONFIG / (module + ".conf") for module in ("kylinrca", *MODULES)]
         for config in configs:
             if os.path.lexists(config) and not config.is_file():
@@ -122,16 +133,27 @@ def manage(root, build):
         subprocess.run(["systemctl", "stop", UNIT], check=True)
         subprocess.run(["systemctl", "disable", UNIT], check=True)
 
-    # 清单发布前若发生异常，逆序删除本次新增的文件。更新时不撤销旧清单内的文件替换。
+    # 先在旧文件所在目录建立硬链接，允许 /etc 与 /usr 位于不同的文件系统。
+    backups = {}
     with ExitStack() as rollback:
         if build:
+            for target in sorted(previous):
+                path = root / target
+                if not path.exists():
+                    continue
+                backup = path.with_name(f".{path.name}.{uuid.uuid4().hex}.bak")
+                os.link(path, backup)
+                backups[target] = backup
+                rollback.callback(restore, backup, path)
+
             if not os.path.lexists(report):
                 report.touch(mode=0o640, exist_ok=False)
                 rollback.callback(report.unlink, missing_ok=True)
             for target, (source, permissions) in current.items():
                 path = root / target
                 publish(path, source.read_bytes(), permissions)
-                if target not in previous:
+                # 旧清单登记过但更新前已经缺失的文件也要恢复为空闲路径。
+                if target not in backups:
                     rollback.callback(path.unlink, missing_ok=True)
             for config in configs:
                 if os.path.lexists(config):
@@ -149,6 +171,12 @@ def manage(root, build):
         if build:
             publish(manifest, "".join(f"{path}\n" for path in sorted(current)).encode(), 0o644)
             rollback.pop_all()
+            # 清单已提交，备份清理失败不能再触发回滚。
+            for backup in backups.values():
+                try:
+                    backup.unlink()
+                except OSError as error:
+                    print(f"更新已提交，旧备份清理失败：{error}", file=sys.stderr)
         else:
             manifest.unlink()
     if live:
