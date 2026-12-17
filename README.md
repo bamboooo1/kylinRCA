@@ -38,7 +38,11 @@ sudo systemctl start kylinrcad
 sudo /usr/local/bin/kylinrca_client status
 ```
 
-更新时重新构建并再次执行安装命令，已有配置会保留。切换到核心构建时，先确认
+更新时重新构建并再次执行安装命令，已有配置和报告会保留。请串行执行安装、卸载和重启。
+脚本在原目录用硬链接暂存旧文件，目标文件系统须支持硬链接。发布 installed.txt 前遇到可处理的异常，
+按逆序恢复旧文件并清除新增文件。若恢复本身报错，保留对应的 .bak 供人工核对。
+清单发布后的 daemon-reload 或启动失败、断电、进程被强杀均不在此保护范围内。
+切换到核心构建时，先确认
 `/etc/kylinrca/kylinrca.conf` 已关闭 Lock 和 I/O，再执行 `sudo systemctl restart kylinrcad`。
 直接从构建目录启动时请避免与服务共用 [Socket 路径](docs/daemon_socket.md#路径与权限)。
 
