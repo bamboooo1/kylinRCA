@@ -27,6 +27,27 @@ cmake --build build-core -j4
 ctest --test-dir build-core --output-on-failure
 ```
 
+## 安装为 systemd 服务
+
+在启用 systemd 的 Ubuntu 上，从仓库根目录安装。核心构建将下面的 `build` 换成 `build-core`。
+安装只重载服务定义，首次启动需手动执行 `start`。等 daemon 完成探针加载并创建 Socket 后再查询。
+
+```bash
+sudo python3 scripts/service.py install build
+sudo systemctl start kylinrcad
+sudo /usr/local/bin/kylinrca_client status
+```
+
+更新时重新构建并再次执行安装命令，已有配置会保留。切换到核心构建时，先确认
+`/etc/kylinrca/kylinrca.conf` 已关闭 Lock 和 I/O，再执行 `sudo systemctl restart kylinrcad`。
+直接从构建目录启动时请避免与服务共用 [Socket 路径](docs/daemon_socket.md#路径与权限)。
+
+卸载会停止服务、取消开机自启并删除清单登记的文件，保留 `/etc/kylinrca/` 下的配置和历史诊断报告。
+
+```bash
+sudo python3 scripts/service.py uninstall
+```
+
 ## 启动与查询
 
 在第一个终端启动正式 daemon。示例配置默认启用四类 BPF 模块，Memory 可按需开启。

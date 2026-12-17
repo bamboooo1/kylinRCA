@@ -1,13 +1,16 @@
 #include "bpf_probe.h"
 #include "tracer_bpf_config.h"
 
+#include <string>
 #include <string_view>
 
+// daemon 和原始事件专项传入模块名、对象路径及配置回调。依次打开、加载、配置和挂载，
+// 任一步失败都记录实际使用的文件并返回 false，已取得的资源随探针对象释放。
 bool BpfProbe::start(const char* name, const char* path, const std::function<bool(bpf_object*)>& configure,
            RingBufferConsumer& consumer, kylinrca::Logger& runtime_log)
 {
     const auto fail = [&](const char* message) {
-        runtime_log.log(kylinrca::LogLevel::Error, name, message);
+        runtime_log.log(kylinrca::LogLevel::Error, name, std::string(message) + ": " + path);
         return false;
     };
     auto* opened = bpf_object__open_file(path, nullptr);

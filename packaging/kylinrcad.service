@@ -1,0 +1,28 @@
+[Unit]
+Description=KylinRCA Linux diagnostics daemon
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=/
+RuntimeDirectory=kylinrca
+RuntimeDirectoryMode=0755
+# 绑定失败时也要保留其他进程占用的路径，daemon 只清理自己创建的 Socket。
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/usr/local/sbin/kylinrcad --bpf-dir /usr/local/lib/kylinrca/bpf \
+    --config /etc/kylinrca/kylinrca.conf \
+    --cpu-config /etc/kylinrca/cpu.conf --lock-config /etc/kylinrca/lock.conf \
+    --io-config /etc/kylinrca/io.conf --memory-config /etc/kylinrca/memory.conf \
+    --syscall-config /etc/kylinrca/syscall.conf
+StandardError=journal
+StandardOutput=append:/var/log/kylinrca/diagnoses.ndjson
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

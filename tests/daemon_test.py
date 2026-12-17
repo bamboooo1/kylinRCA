@@ -1,5 +1,6 @@
 """统一 daemon 回归：复用真实分析循环，检查四模块快照、队列、配置、Socket 和客户端查询。"""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -49,25 +50,30 @@ class DaemonQueryTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="kylinrca-socket-")
         self.addCleanup(self.directory.cleanup)
         self.socket_path = str(Path(self.directory.name) / "nested" / "daemon.sock")
+        self.start_server()
+
+    def start_server(self):
+        """初始化及强杀后重启共用同一路径，只有正式 Socket 服务启动成功才继续查询。"""
         self.server_process = subprocess.Popen(
             [FIXTURE, self.socket_path], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        self.addCleanup(self.stop_server)
+        self.addCleanup(self.stop_server, self.server_process)
         self.assertEqual(self.server_process.stdout.readline(), "ready\n")
 
-    def stop_server(self):
-        if self.server_process.poll() is None:
-            self.server_process.stdin.write("stop\n")
-            self.server_process.stdin.flush()
+    def stop_server(self, process):
+        """测试收尾时逐个回收启动过的实例和管道，超过等待时间则强杀并报告失败。"""
+        if process.poll() is None:
+            process.stdin.write("stop\n")
+            process.stdin.flush()
         try:
-            self.server_process.wait(timeout=3)
+            process.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            self.server_process.kill()
-            self.server_process.wait()
+            process.kill()
+            process.wait()
             self.fail("Server did not stop while a client was idle")
-        for stream in (self.server_process.stdin, self.server_process.stdout,
-                       self.server_process.stderr):
+        for stream in (process.stdin, process.stdout,
+                       process.stderr):
             stream.close()
 
     def connect_client(self):
@@ -392,6 +398,54 @@ class DaemonQueryTest(unittest.TestCase):
             idle_client.sendall(b"sta")
             self.publish("busy")
             self.assertTrue(self.query("status")["ok"])
+
+    def test_restart_after_sigkill(self):
+        """强杀接待查询的实例，核对残留路径可恢复且客户端连到新进程。"""
+        self.server_process.kill()
+        self.server_process.wait(timeout=3)
+        path = Path(self.socket_path)
+        self.assertTrue(path.is_socket())
+        inode = path.stat().st_ino
+        # 另一个实例正在恢复时，竞争者必须先退出，不能提前删掉残留入口。
+        with open(self.socket_path + ".lock", "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = subprocess.run([FIXTURE, path], input=b"stop\n", capture_output=True, timeout=3)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(path.stat().st_ino, inode)
+        self.start_server()
+        self.assertEqual(self.query("status")["data"]["pid"], self.server_process.pid)
+        self.assertEqual(stat.S_IMODE(os.stat(self.socket_path).st_mode), 0o600)
+
+    def test_foreign_socket_and_symlink_are_preserved(self):
+        """模拟未使用项目锁的进程，绑定后和监听中均须保留入口，也不能删除符号链接。"""
+        path = Path(self.directory.name) / "foreign.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as other:
+            other.bind(str(path))
+            inode = path.stat().st_ino
+            for listening in (False, True):
+                if listening:
+                    other.listen()
+                result = subprocess.run([FIXTURE, path], input=b"stop\n", capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(path.stat().st_ino, inode)
+        link = path.with_suffix(".link")
+        link.symlink_to(path)
+        result = subprocess.run([FIXTURE, link], input=b"stop\n", capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(path.stat().st_ino, inode)
+
+    def test_stop_preserves_replacement(self):
+        """模拟运行中路径被其他进程替换，旧实例退出时不能误删新的监听入口。"""
+        os.unlink(self.socket_path)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as other:
+            other.bind(self.socket_path)
+            other.listen()
+            inode = os.stat(self.socket_path).st_ino
+            self.server_process.stdin.write("stop\n")
+            self.server_process.stdin.flush()
+            self.assertEqual(self.server_process.wait(timeout=3), 0)
+            self.assertEqual(os.stat(self.socket_path).st_ino, inode)
 
     def test_path_permissions_collision_and_cleanup(self):
         socket_mode = os.stat(self.socket_path).st_mode
