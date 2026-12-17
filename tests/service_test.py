@@ -110,6 +110,69 @@ class ServiceTest(unittest.TestCase):
         for path in (self.config, report):
             self.assertEqual(path.read_text(), "保留")
 
+    def test_update_rollback(self):
+        """用两组带版本标记的产物双向切换构建，分别在客户端和清单发布处失败，核对原文件身份及重试。"""
+        service = runpy.run_path(str(SCRIPT))
+        with tempfile.TemporaryDirectory() as source:
+            builds = []
+            for mode in ("OFF", "ON"):
+                build = Path(source) / mode
+                build.mkdir()
+                builds.append(build)
+                (build / "CMakeCache.txt").write_text(f"KYLINRCA_CORE_ONLY:BOOL={mode}\n")
+                for path, _ in service["files"](build, mode == "ON").values():
+                    if path.parent == build:
+                        path.write_text(mode)
+
+            def snapshot():
+                """记录所有普通文件及 inode、权限和内容，任何多余的备份也会导致比较失败。"""
+                return {p: (p.stat().st_ino, p.stat().st_mode, p.read_bytes())
+                        for p in self.root.rglob("*") if p.is_file()}
+
+            self.manage("install", builds[0])
+            self.config.write_text("用户设置")
+            (self.root / "var/log/kylinrca/diagnoses.ndjson").write_text("历史")
+            replace = Path.replace
+            for build in reversed(builds):
+                (self.probes / "cpu.bpf.o").unlink()
+                before = snapshot()
+                for failure in ("kylinrca_client", "installed.txt"):
+                    def inject(src, dst):
+                        """仅阻断指定文件的新版本发布，允许回滚通过真实 replace 恢复备份。"""
+                        if dst.name == failure and src.suffix != ".bak":
+                            self.assertEqual(self.daemon.read_text(), build.name)
+                            if failure == "installed.txt":
+                                self.assertEqual((self.probes / "lock.bpf.o").exists(), build.name == "OFF")
+                            raise OSError("更新中断")
+                        return replace(src, dst)
+
+                    with patch.object(Path, "replace", inject), self.assertRaisesRegex(OSError, "更新中断"):
+                        service["manage"](self.root, build)
+                    self.assertEqual(snapshot(), before)
+                self.manage("install", build)
+                self.assertEqual(self.daemon.read_text(), build.name)
+                self.assertFalse(list(self.root.rglob("*.bak")))
+            self.manage("uninstall")
+
+    def test_backup_failure(self):
+        """第二个硬链接创建失败时，旧文件未发布新内容且第一个临时名字已清理。"""
+        self.manage("install", BUILD)
+        service = runpy.run_path(str(SCRIPT))
+        link = service["os"].link
+        created = []
+
+        def inject(src, dst):
+            """保留首次真实硬链接，下一次模拟文件系统拒绝创建链接。"""
+            if created:
+                raise OSError("备份失败")
+            link(src, dst)
+            created.append(src)
+
+        with patch.object(service["os"], "link", inject), self.assertRaisesRegex(OSError, "备份失败"):
+            service["manage"](self.root, BUILD)
+        self.assertTrue(created[0].is_file())
+        self.assertFalse(list(self.root.rglob("*.bak")))
+
     def test_refuse_conflict(self):
         """未登记的同名文件不属于本次安装，安装和卸载都不得替换它。"""
         self.daemon.parent.mkdir(parents=True)
