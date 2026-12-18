@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
@@ -23,6 +24,8 @@
 namespace {
 
 constexpr std::size_t request_limit = 64;
+constexpr auto client_timeout = std::chrono::seconds(1);
+constexpr auto stop_check_interval = std::chrono::milliseconds(100);
 
 // 启动恢复和停服清理共用。只删除与先前记录一致的 Socket，路径消失或被替换时保持原状。
 bool remove_same_socket(const std::string& path, const struct stat& expected)
@@ -52,14 +55,37 @@ bool remove_stale_socket(const std::string& path, const sockaddr_un& address)
     return stale && remove_same_socket(path, existing);
 }
 
+// 每次收发前等待连接可读或可写。同一阶段的所有分段共用截止时间，
+// 信号中断后按剩余时间重试。超时、停服或连接故障时返回 false，结束本次接待。
+bool wait_for_client(int client_fd, short events, std::chrono::steady_clock::time_point deadline,
+                     const std::atomic<bool>& stopping)
+{
+    pollfd pending{client_fd, events, 0};
+    while (!stopping.load()) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0)
+            return false;
+        const auto wait = std::min(remaining, stop_check_interval);
+        const int ready = poll(&pending, 1, static_cast<int>(wait.count()));
+        if (ready < 0 && errno != EINTR)
+            return false;
+        if (ready > 0)
+            return (pending.revents & events) && std::chrono::steady_clock::now() < deadline;
+    }
+    return false;
+}
+
+// 从响应准备好时开始计时，按已写入的字节数续发。对方断开或超时就放弃剩余内容。
 void send_response(int client_fd, const std::string& response,
                    const std::atomic<bool>& stopping)
 {
-    std::size_t sent_bytes = 0;//表示这份答案已经成功发送了多少字节。
-    while (sent_bytes < response.size() && !stopping.load()) {
+    const auto deadline = std::chrono::steady_clock::now() + client_timeout;
+    std::size_t sent_bytes = 0;
+    while (sent_bytes < response.size() && wait_for_client(client_fd, POLLOUT, deadline, stopping)) {
         const auto written = send(client_fd, response.data() + sent_bytes,
                                   response.size() - sent_bytes, MSG_NOSIGNAL);
-        if (written < 0 && errno == EINTR)
+        if (written < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
             continue;
         if (written <= 0)
             return;
@@ -161,7 +187,7 @@ void UnixSocketServer::serve()
 {
     while (!stopping_.load()) {
         pollfd pending{listener_fd_, POLLIN, 0};//pollfd{fd，events, revents} 是系统提供的结构体，{监听的入口，希望等待客户端连接接通，revents稍后填写}
-        const int ready_count = poll(&pending, 1, 100);//poll把登记表交给系统，等待事件。poll完成时会填写revents，并返回一个数给ready_count ，大于 0：有入口报告了事件。等于 0：等待超时。小于 0：等待过程中发生错误。
+        const int ready_count = poll(&pending, 1, stop_check_interval.count());
         if (ready_count < 0 && errno == EINTR) //失败原因是等待被信号打断。
             continue;
         if (ready_count < 0 || (pending.revents & (POLLERR | POLLHUP | POLLNVAL)))
@@ -169,34 +195,35 @@ void UnixSocketServer::serve()
         if (!(pending.revents & POLLIN)) //如果没有客户端连接等待接通，就开始下一轮等待。
             continue;
 
-        // 从listener_fd_接通客户端，不需要取得客户端地址，不需要接收地址长度，	执行其他程序时自动关闭这个连接编号
-        const int client_fd = accept4(listener_fd_, nullptr, nullptr, SOCK_CLOEXEC);
+        // 收发只在 poll 中等待，避免一次阻塞的 recv 或 send 超过整条消息的期限。
+        const int client_fd = accept4(listener_fd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
         if (client_fd < 0)
             continue;
-        // 准备一个 1 秒的超时设置
-        const timeval timeout{1, 0};
+        handle_client(client_fd);
 
-        //设置接收和发送的等待超时。setsockopt() 表示“设置 Socket 的选项”，它的五个参数是：
-        // 1. socket 文件描述符
-        // 2. socket 层级（SOL_SOCKET）
-        // 3. 选项名称（SO_RCVTIMEO 或 SO_SNDTIMEO）接收超时或发送超时
-        // 4. 超时值的指针
-        // 5. 超时值这份设置占多少字节
-        if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
-            setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0)
-            handle_client(client_fd); //读取命令、取得快照、选择答案并发送。
+        // 首行之后或超限时可能还有未读数据，直接关闭会让客户端在响应后收到 ECONNRESET。
+        // 先停止接收客户端的新数据，再丢弃已排队的字节，不等待客户端主动断开。
+        if (shutdown(client_fd, SHUT_RD) == 0) {
+            char discarded[4096]; // 临时存放需要丢弃的数据
+            while (!stopping_.load()) {
+                const auto count = recv(client_fd, discarded, sizeof(discarded), 0);
+                if (count == 0 || (count < 0 && errno != EINTR))
+                    break;
+            }
+        }
         close(client_fd);
     }
 }
 
-// 接待线程读取一条命令并持有对应的只读快照。Markdown 也通过单行 JSON 封装，避免把换行当响应边界。
+// 接通后限时读取一条命令，未收齐就断开。收到 LF 后才取只读快照，组装单行 JSON 响应。
 void UnixSocketServer::handle_client(int client_fd)
 {
+    const auto deadline = std::chrono::steady_clock::now() + client_timeout;
     std::string request;
     char received[request_limit];
-    while (!stopping_.load()) {
+    while (wait_for_client(client_fd, POLLIN, deadline, stopping_)) {
         const auto received_bytes = recv(client_fd, received, sizeof(received), 0);
-        if (received_bytes < 0 && errno == EINTR)
+        if (received_bytes < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
             continue;
         if (received_bytes <= 0)
             return;

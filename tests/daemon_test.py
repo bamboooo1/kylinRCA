@@ -1,10 +1,10 @@
-"""统一 daemon 回归：复用真实分析循环，检查四模块快照、队列、配置、Socket 和客户端查询。"""
+"""统一 daemon 回归：复用真实分析循环，检查五模块快照、队列、配置、Socket 和客户端查询。"""
 
 import fcntl
 import json
 import os
 from pathlib import Path
-import re
+import select
 import socket
 import stat
 import subprocess
@@ -18,31 +18,13 @@ FIXTURE = sys.argv.pop(1)
 DAEMON = sys.argv.pop(1)
 CLIENT = sys.argv.pop(1)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_daemon import SYSCALL_FAILURE_WORKLOAD, QueryRecorder, check_protocol
+from check_daemon import SYSCALL_FAILURE_WORKLOAD, check_protocol
+from validation_common import QueryRecorder, check_report_pair, parse_markdown_report
 
 
-def run_client(*args):
-    """运行一次客户端并返回标准输出、标准错误和退出码。挂起时由测试超时报告失败。"""
-    return subprocess.run([CLIENT, *args], text=True, capture_output=True, timeout=5)
-
-
-def markdown_diagnoses(markdown):
-    """从可读报告逐项取出对象和标量字段，核对两种输出的数值和类型一致。"""
-    diagnoses = []
-    for section in markdown.split("\n## ")[1:]:
-        lines = section.splitlines()
-        target = re.findall(r"`([^`]+)`", lines[2])
-        start_ns, end_ns = map(int, re.findall(r"\d+", lines[3]))
-        identity = (field.split("=", 1) for field in target[1:])
-        evidence = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \|$", section, re.MULTILINE)
-        diagnoses.append({
-            "type": lines[0],
-            "target": {"kind": target[0], **{name: json.loads(value) for name, value in identity}},
-            "window": {"start_ns": start_ns, "end_ns": end_ns},
-            "confidence": lines[4].split()[-1],
-            "evidence": {name: json.loads(value) for name, value in evidence},
-        })
-    return diagnoses
+def run_client(*args, stdout=subprocess.PIPE):
+    """运行客户端，默认捕获输出，也可指定写入失败的目标。保留错误信息和退出码供断言。"""
+    return subprocess.run([CLIENT, *args], text=True, stdout=stdout, stderr=subprocess.PIPE, timeout=5)
 
 
 class DaemonQueryTest(unittest.TestCase):
@@ -83,6 +65,7 @@ class DaemonQueryTest(unittest.TestCase):
         return connection
 
     def receive_response(self, connection):
+        """每次连接只允许一行 JSON。读到换行后继续核对 EOF，捕获多余响应或连接重置。"""
         chunks = []
         while chunk := connection.recv(65536):
             chunks.append(chunk)
@@ -91,6 +74,7 @@ class DaemonQueryTest(unittest.TestCase):
         raw_response = b"".join(chunks)
         self.assertTrue(raw_response.endswith(b"\n"))
         self.assertEqual(raw_response.count(b"\n"), 1)
+        self.assertEqual(connection.recv(1), b"")
         return json.loads(raw_response)
 
     def query(self, command):
@@ -114,6 +98,18 @@ class DaemonQueryTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
                     self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_cli_output_failure(self):
+        """让标准输出分别遇到空间不足和管道读端关闭，帮助、JSON 和 Markdown 都应报告失败。"""
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as broken_pipe, open("/dev/full", "wb") as full:
+            for label, destination in (("管道已关闭", broken_pipe), ("空间不足", full)):
+                for args in (("--help",), ("status",), ("report", "--format", "markdown")):
+                    with self.subTest(output=label, args=args):
+                        result = run_client("--socket", self.socket_path, *args, stdout=destination)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("标准输出", result.stderr)
 
     def test_real_analyzer_results_and_window_scope(self):
         initial_status = self.query("status")["data"]
@@ -235,10 +231,25 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(status["memory"]["sample"]["mem_available_kib"],
                          {"state": "read_failed", "value": None})
 
+    def check_fixed_report(self):
+        """固定场景下对照两种 CLI 输出及原始 Socket 响应。两次请求之间不发布新快照，编号必须相同。"""
+        frame = self.query("report")["data"]
+        explicit_json = run_client("--socket", self.socket_path, "report", "--format", "json")
+        self.assertEqual(explicit_json.returncode, 0, explicit_json.stderr)
+        self.assertEqual(explicit_json.stderr, "")
+        self.assertEqual(json.loads(explicit_json.stdout)["data"], frame)
+        result = run_client("--socket", self.socket_path, "report", "--format", "markdown")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.query("report-markdown")["data"]["markdown"], result.stdout)
+        rendered = parse_markdown_report(result.stdout)
+        self.assertTrue(check_report_pair(frame, rendered), "固定快照的 JSON 和 Markdown 编号不同")
+        return frame
+
     def test_unified_report_matches_markdown_and_retains_trigger_evidence(self):
         """在同一个批次核对五模块诊断，并观察停止负载后保留证据与清除告警。"""
         self.publish("unified_alert")
-        frame = self.query("report")["data"]
+        frame = self.check_fixed_report()
         for detail in (frame["cpu"], frame["lock"], frame["io"], *frame["io"]["devices"]):
             self.assertNotIn("diagnosis", detail)
             self.assertNotIn("diagnoses", detail)
@@ -262,16 +273,9 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(reports["MEMORY_PRESSURE"]["target"], {"kind": "system"})
         self.assertTrue(all(row["window"] == {"start_ns": 3_000_000_000, "end_ns": 4_000_000_000}
                             for row in reports.values()))
-        result = run_client("--socket", self.socket_path, "report", "--format", "markdown")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"**Snapshot ID** {frame['snapshot_id']}\n", result.stdout)
-        self.assertEqual(markdown_diagnoses(result.stdout), frame["diagnoses"])
-        self.assertEqual(self.query("report-markdown")["data"]["markdown"], result.stdout)
-        explicit_json = run_client("--socket", self.socket_path, "--format", "json", "report")
-        self.assertEqual(json.loads(explicit_json.stdout)["data"], frame)
 
         self.publish("unified_recovery")
-        recovery = self.query("report")["data"]
+        recovery = self.check_fixed_report()
         expected = frame["diagnoses"][1:]
         for row in expected:
             if row["type"] in ("IO_LATENCY", "LOCK_CONTENTION"):
@@ -282,8 +286,51 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(self.query("top")["data"]["cpu"]["items"][0]["pid"], 600)
         self.assertEqual(recovery["io"]["devices"], [])
         self.publish("unified_recovered")
-        self.assertEqual(self.query("report")["data"]["diagnoses"], [])
-        self.assertIn("No active diagnoses.", self.query("report-markdown")["data"]["markdown"])
+        self.assertEqual(self.check_fixed_report()["diagnoses"], [])
+
+    def test_report_crosses_snapshot(self):
+        """先取空报告再触发五类告警。跨批只跳过比较，重新取到同批 JSON 后必须完全一致。"""
+        initial = self.check_fixed_report()
+        self.assertEqual(initial["diagnoses"], [])
+        self.publish("unified_alert")
+        rendered = parse_markdown_report(self.query("report-markdown")["data"]["markdown"])
+        self.assertGreater(rendered["snapshot_id"], initial["snapshot_id"])
+        self.assertFalse(check_report_pair(initial, rendered))
+        self.assertTrue(check_report_pair(self.query("report")["data"], rendered))
+
+    def test_report_mismatch_in_same_snapshot(self):
+        """用真实输出逐项制造同批差异，确保标题相同、布尔值变成数字等错误都能定位。"""
+        self.publish("unified_alert")
+        report = self.query("report")["data"]
+        markdown = self.query("report-markdown")["data"]["markdown"]
+        for before, after, field in (
+            ("**更新时间（纳秒）** 4000000000", "**更新时间（纳秒）** 4000000001", "updated_ns"),
+            ("**是否为最终报告** 否", "**是否为最终报告** 是", "final"),
+            ("SYSCALL_ERROR_BURST", "CPU_HIGH_USAGE", "type"),
+            ("`pid=500`", "`pid=501`", "target"),
+            ("3000000000 至", "3000000001 至", "window"),
+            ("**置信度** high", "**置信度** low", "confidence"),
+            ("`error_count` | `8`", "`error_count` | `9`", "evidence"),
+            ("`runtime_valid` | `true`", "`runtime_valid` | `1`", "evidence"),
+        ):
+            with self.subTest(field=field, before=before):
+                altered = parse_markdown_report(markdown.replace(before, after, 1))
+                with self.assertRaisesRegex(ValueError, field):
+                    check_report_pair(report, altered)
+
+        row = "| `error_count` | `8` |\n"
+        with self.assertRaisesRegex(ValueError, "证据字段重复"):
+            parse_markdown_report(markdown.replace(row, row + row, 1))
+
+    def test_empty_report_requires_explicit_message(self):
+        """空报告必须明确显示无告警，也不能同时残留上一个窗口的诊断。"""
+        empty = self.query("report-markdown")["data"]["markdown"]
+        self.publish("unified_alert")
+        alert = self.query("report-markdown")["data"]["markdown"]
+        for invalid in (empty.replace("当前无告警。", ""), empty + alert[alert.index("## "):],
+                        alert + "当前无告警。\n", empty.replace("快照编号", "编号")):
+            with self.assertRaises(ValueError):
+                parse_markdown_report(invalid)
 
     def test_unavailable_and_unknown_diagnosis(self):
         """缺失与恢复有不同 status，缺少归因证据时保留异常并标记 unknown。"""
@@ -300,7 +347,8 @@ class DaemonQueryTest(unittest.TestCase):
         status = self.query("status")["data"]
         self.assertEqual(status["sampling"]["cpu"], "ok")
         self.assertFalse(status["cpu_scheduling_evidence_valid"])
-        cpu = next(row for row in self.query("report")["data"]["diagnoses"] if row["type"] == "CPU_HIGH_USAGE")
+        frame = self.check_fixed_report()
+        cpu = next(row for row in frame["diagnoses"] if row["type"] == "CPU_HIGH_USAGE")
         self.assertEqual(cpu["target"], {"kind": "unknown"})
         self.assertEqual(cpu["confidence"], "low")
         self.assertFalse(cpu["evidence"]["runtime_valid"])
@@ -317,10 +365,33 @@ class DaemonQueryTest(unittest.TestCase):
     def test_final_tick_flushes_lock_when_io_is_disabled(self):
         self.publish("lock_tail")
         self.assertFalse(self.query("status")["data"]["modules"]["io"])
-        self.assertIsNone(self.query("report")["data"]["io"])
-        lock_report = self.query("report")["data"]["lock"]
+        frame = self.check_fixed_report()
+        self.assertTrue(frame["final"])
+        self.assertIsNone(frame["io"])
+        lock_report = frame["lock"]
         self.assertEqual(lock_report["window_end_ns"], 1_300_000_000)
         self.assertEqual(lock_report["processes"][0]["locks"][0]["wait_count"], 1)
+
+    def test_ipc_validation(self):
+        """短跑压测入口，核对命令顺序和汇总。固定快照可通过查询检查，但不能通过事件增长检查。"""
+        self.publish("unified_alert")
+        script = Path(__file__).resolve().parents[1] / "scripts" / "check_ipc.py"
+        for label, options in (("queries", []), ("stalled", ["--require-events", "syscall"])):
+            with self.subTest(case=label):
+                output = Path(self.directory.name) / label
+                run = subprocess.run([sys.executable, "-B", script, "--socket", self.socket_path,
+                                      "--client", CLIENT, "--rounds", "2", "--output", output, *options],
+                                     text=True, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode, 1 if options else 0, run.stderr)
+                result = json.loads((output / "results.json").read_text())
+                rows = [json.loads(line) for line in (output / "queries.jsonl").read_text().splitlines()]
+                self.assertEqual([row["seq"] for row in rows], list(range(1, 9)))
+                self.assertEqual([row["command"] for row in rows],
+                                 ["status", "top", "report", "report --format markdown"] * 2)
+                self.assertTrue(all(row["exit_code"] == 0 and row["error"] is None for row in rows))
+                self.assertEqual(result["success"], 8)
+                self.assertEqual(result["passed"], not options)
+                self.assertEqual(bool(result["progress_errors"]), bool(options))
 
     def test_live_validation_query_recorder(self):
         self.publish("busy")
@@ -357,10 +428,43 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(tail["io_health"], status["io"])
         self.assertEqual(status["completed_windows"], 0)
 
+    def test_fragmented_commands(self):
+        """在同一快照上对比整行请求和分段请求，尤其检查 report 前缀不会提前触发响应。"""
+        self.publish("unified_alert")
+        for prefix, suffix in (("sta", "tus"), ("to", "p"), ("report", ""), ("report", "-markdown")):
+            command = prefix + suffix
+            with self.subTest(command=command), self.connect_client() as connection:
+                connection.sendall(prefix.encode())
+                self.assertEqual(select.select([connection], [], [], 0.05)[0], [])
+                connection.sendall((suffix + "\n").encode())
+                reply = self.receive_response(connection)
+                self.assertTrue(reply["ok"])
+                self.assertEqual(reply["command"], command)
+                self.assertEqual(reply, self.query(command))
+
+    def test_request_byte_limit(self):
+        """上限包含 LF，63 字节正文仍可解析，64 字节正文即使未发 LF 也已超限。"""
+        unknown = {"ok": False, "error": "unknown_command"}
+        too_long = {"ok": False, "error": "request_too_long"}
+        for body in ("x" * 63, "测" * 21):
+            with self.subTest(body=body):
+                self.assertEqual(self.query(body), unknown)
+                self.assertEqual(self.query(body + "x"), too_long)
+        with self.connect_client() as connection:
+            connection.sendall(b"x" * 64)
+            self.assertEqual(self.receive_response(connection), too_long)
+        self.assertTrue(self.query("status")["ok"])
+
+    def test_first_line_only(self):
+        """同一连接后续内容不参与首行的命令匹配和长度判断，也不能产生第二个响应。"""
+        for first, extra in (("status", "top"), ("report", "x" * 8192), ("unknown", "status")):
+            with self.subTest(first=first):
+                self.assertEqual(self.query(first + "\n" + extra), self.query(first))
+
     def test_protocol_errors_fragmentation_and_disconnect(self):
-        for command in ("", "unknown", "status extra", "status\r"):
+        """验证非法命令、接收期间更新快照和客户端半关闭写端后的正常响应。"""
+        for command in ("", "unknown", "STATUS", "status extra", "status\r", "status\x00"):
             self.assertEqual(self.query(command), {"ok": False, "error": "unknown_command"})
-        self.assertEqual(self.query("x" * 64), {"ok": False, "error": "request_too_long"})
 
         with self.connect_client() as connection:
             connection.sendall(b"sta")
@@ -368,13 +472,20 @@ class DaemonQueryTest(unittest.TestCase):
             connection.sendall(b"tus\n")
             connection.shutdown(socket.SHUT_WR)
             self.assertEqual(self.receive_response(connection)["data"]["completed_windows"], 2)
-        for partial_request in (b"", b"rep", b"report\n"):
-            with self.connect_client() as connection:
-                connection.sendall(partial_request)
-        self.assertTrue(self.query("status")["ok"])
 
-    def test_slow_clients_do_not_lock_snapshot_publication(self):
-        """大快照可被客户端分段读完，慢客户端也不会阻止分析线程发布下一份快照。"""
+    def test_early_disconnect(self):
+        """分别在空连接、请求中途、发完命令和接收大报告时断开，每次都能继续查询同一进程。"""
+        self.publish("large")
+        for request, read_first in ((b"", False), (b"rep", False), (b"report\n", False), (b"report\n", True)):
+            with self.subTest(request=request, read_first=read_first):
+                with self.connect_client() as connection:
+                    connection.sendall(request)
+                    if read_first:
+                        self.assertTrue(connection.recv(1))
+                self.assertEqual(self.query("status")["data"]["pid"], self.server_process.pid)
+
+    def test_large_response(self):
+        """正常读取时，原始连接和正式客户端都要收到完整的 8 MiB 报告。"""
         self.publish("large")
         with self.connect_client() as connection:
             connection.sendall(b"report\n")
@@ -384,20 +495,58 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), response)
 
-        with self.connect_client() as slow_reader:
-            slow_reader.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
-            slow_reader.sendall(b"report\n")
-            self.assertTrue(slow_reader.recv(1))  # 服务端已取得大快照，正在发送；此时发布新快照仍应立即完成。
-            started = time.monotonic()
-            self.publish("busy")
-            self.publish("idle")
-            self.assertLess(time.monotonic() - started, 0.8)
-            self.assertEqual(self.query("status")["data"]["completed_windows"], 3)
+    def query_behind_slow_client(self, slow, mode):
+        """在慢连接后排入一次 status，按场景间歇收发，服务端结束慢连接后返回查询结果。"""
+        with self.connect_client() as queued:
+            queued.sendall(b"status\n")
+            if mode in ("持续慢发", "持续慢读"):
+                # 每 220 ms 推进一次，最多等约 2 秒，避免旧实现因反复重置超时而卡住测试。
+                for _ in range(9):
+                    if select.select([queued], [], [], 0.22)[0]:
+                        break
+                    if mode == "持续慢发":
+                        try:
+                            slow.sendall(b"x")
+                        except BrokenPipeError:
+                            break
+                    elif not slow.recv(256 * 1024):
+                        break
+            return self.receive_response(queued)["data"]
 
-        with self.connect_client() as idle_client:
-            idle_client.sendall(b"sta")
-            self.publish("busy")
-            self.assertTrue(self.query("status")["ok"])
+    def test_slow_clients_do_not_lock_snapshot_publication(self):
+        """慢连接保持打开，验证快照及时发布，排队的 status 在收发期限后取得最新窗口。"""
+        for mode in ("请求未写完", "不读响应", "持续慢发", "持续慢读"):
+            reading = mode in ("不读响应", "持续慢读")
+            self.publish("large" if reading else "initial")
+            with self.subTest(mode=mode), self.connect_client() as slow:
+                if reading:
+                    slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+                    slow.sendall(b"report\n")
+                    # 只窥看首字节，确认服务端已开始发大报告，保留接收队列里的全部数据。
+                    self.assertTrue(slow.recv(1, socket.MSG_PEEK))
+                else:
+                    slow.sendall(b"sta")
+
+                started = time.monotonic()
+                self.publish("busy")
+                self.publish("idle")
+                published = time.monotonic() - started
+                self.assertLess(published, 0.8)
+
+                status = self.query_behind_slow_client(slow, mode)
+                elapsed = time.monotonic() - started
+                print(f"{mode}：发布两次快照 {published * 1000:.1f} ms，至 status 完成 {elapsed:.3f} s")
+                self.assertGreaterEqual(elapsed, 0.8)
+                self.assertLess(elapsed, 1.8)
+                self.assertEqual(status["state"], "running")
+                self.assertEqual(status["pid"], self.server_process.pid)
+                self.assertEqual(status["completed_windows"], 3)
+                if reading:
+                    # 发送超时后允许保留已写入的部分，不能出现表示完整报告的 LF。
+                    with slow.makefile("rb") as remaining:
+                        self.assertNotIn(b"\n", remaining.read())
+                else:
+                    self.assertEqual(slow.recv(1), b"")
 
     def test_restart_after_sigkill(self):
         """强杀接待查询的实例，核对残留路径可恢复且客户端连到新进程。"""
@@ -479,18 +628,23 @@ class ClientErrorTest(unittest.TestCase):
         for field in ("kylinrca_client", "status", "top", "report", "--socket", "/run/kylinrca/kylinrca.sock"):
             self.assertIn(field, result.stdout)
         for args in ((), ("unknown",), ("status", "--socket"), ("status", "report"),
+                     ("--socket", "", "top"), ("--socket", "测" * 36, "status"),
+                     ("status", "--socket", "first", "--socket", "second"),
                      ("report", "--format"), ("report", "--format", "csv"),
                      ("top", "--format", "markdown"), ("report", "--format", "json", "--format", "markdown")):
             with self.subTest(args=args):
                 result = run_client(*args)
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("kylinrca_client: "))
                 self.assertIn("用法：", result.stderr)
 
     def test_missing_or_unavailable_socket(self):
         """路径不存在或 Socket 没有监听者时，客户端应提示路径和 daemon 状态。"""
         with tempfile.TemporaryDirectory(prefix="kylinrca-client-") as directory:
+            # Linux 文件路径最多容纳 107 字节，边界上的合法路径仍应进入连接流程。
             path = str(Path(directory) / "daemon.sock")
+            path += "x" * (107 - len(os.fsencode(path)))
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as inactive_socket:
                 missing = run_client("--socket", path, "status")
                 inactive_socket.bind(path)
@@ -499,14 +653,23 @@ class ClientErrorTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
                 self.assertIn(path, result.stderr)
-                self.assertIn("is kylinrcad running?", result.stderr)
+                self.assertIn("请确认 kylinrcad 是否正在运行", result.stderr)
 
     def test_daemon_error_and_incomplete_response(self):
-        """用临时 Socket 返回指定字节，检查 daemon 错误、半截响应和错误命令回显。"""
+        """用临时 Socket 模拟异常响应，确保客户端只向标准错误报告原因，不输出半截结果。"""
+        status = ("status",)
+        markdown = ("report", "--format", "markdown")
         cases = (
-            (b'{"ok":false,"error":"unknown_command"}\n', "unknown_command"),
-            (b'{"ok":true,"command":"status","data":{}}', "before sending a complete response"),
-            (b'{"ok":true,"command":"top","data":{}}\n', "Unexpected response format"),
+            (status, b'{"ok":false,"error":"unknown_command"}\n', "unknown_command"),
+            (markdown, b'{"ok":false,"error":"request_too_long"}\n', "request_too_long"),
+            (status, b'{"ok":true,"command":"status","data":{}}', "服务端在发送完整响应前关闭了连接"),
+            (status, b'{"ok":true,"command":"status","data":{\n', "响应格式不符合预期"),
+            (status, b'{"ok":true,"command":"top","data":{}}\n', "服务端返回的响应格式不符合预期"),
+            (status, b'\n', "响应格式不符合预期"),
+            (markdown, b'{"ok":true,"command":"report-markdown","data":{}}\n', "Markdown 响应格式"),
+            (markdown, b'{"ok":true,"command":"report-markdown","data":{"markdown":"abc\\q"}}\n',
+             "不支持的转义序列"),
+            (status, None, "等待服务端响应超时"),
         )
         with tempfile.TemporaryDirectory(prefix="kylinrca-client-") as directory:
             path = str(Path(directory) / "daemon.sock")
@@ -514,16 +677,20 @@ class ClientErrorTest(unittest.TestCase):
                 listener.bind(path)
                 listener.listen()
                 listener.settimeout(3)
-                for response, message in cases:
+                for args, response, message in cases:
                     with self.subTest(response=response), subprocess.Popen(
-                        [CLIENT, "--socket", path, "status"], text=True,
+                        [CLIENT, "--socket", path, *args], text=True,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     ) as client:
                         connection, _ = listener.accept()
                         with connection, connection.makefile("rb") as request:
-                            connection.settimeout(3)
-                            self.assertEqual(request.readline(), b"status\n")
-                            connection.sendall(response)
+                            connection.settimeout(5)
+                            self.assertEqual(request.readline(), b"status\n" if args == status else b"report-markdown\n")
+                            if response is None:
+                                # 持有连接但不回答，等待客户端自身的 3 秒超时触发并关闭连接。
+                                self.assertEqual(request.read(1), b"")
+                            else:
+                                connection.sendall(response)
                         stdout, stderr = client.communicate(timeout=5)
                         self.assertEqual(client.returncode, 1)
                         self.assertEqual(stdout, "")

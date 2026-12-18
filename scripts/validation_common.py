@@ -1,5 +1,6 @@
-"""实采用例共用的进程、Socket 和报告文件操作。"""
+"""实采和回归用例共用的进程、Socket 和报告校验。"""
 import json
+import re
 import socket
 import subprocess
 import threading
@@ -95,6 +96,69 @@ def read_daemon_reports(path):
     documents = read_documents(path)
     require(all(row["type"] == "daemon_report" for row in documents), "unexpected daemon stdout record")
     return [row["data"] for row in documents]
+
+
+def parse_markdown_report(markdown):
+    """从 CLI 正文还原快照信息和诊断列表。空报告必须明确说明无告警，缺行或字段重复时拒绝验收。"""
+    title, metadata, body = markdown.split("\n\n", 2)
+    require(title == "# 服务端诊断报告", "Markdown 报告标题错误")
+    header = re.fullmatch(
+        r"- \*\*快照编号\*\* (\d+)\n"
+        r"- \*\*更新时间（纳秒）\*\* (\d+)\n"
+        r"- \*\*是否为最终报告\*\* (是|否)", metadata)
+    require(header, "Markdown 快照编号、更新时间或最终报告标记缺失或格式错误")
+    report = {"snapshot_id": int(header[1]), "updated_ns": int(header[2]),
+              "final": header[3] == "是", "diagnoses": []}
+    if body.rstrip("\n") == "当前无告警。":
+        return report
+
+    require(body.startswith("## "), "Markdown 缺少告警或无告警说明")
+    for section in body[3:].split("\n## "):
+        diagnosis_type, details, table = section.rstrip("\n").split("\n\n")
+        target_line, window_line, confidence_line = details.splitlines()
+        target = re.fullmatch(r"- \*\*诊断对象\*\* `(.+)`", target_line)
+        window = re.fullmatch(r"- \*\*证据窗口（纳秒）\*\* (\d+) 至 (\d+)", window_line)
+        confidence = re.fullmatch(r"- \*\*置信度\*\* (low|medium|high)", confidence_line)
+        require(target and window and confidence, f"{diagnosis_type} 的对象、证据窗口或置信度格式错误")
+        kind, *fields = target[1].split("` `")
+        identity = {"kind": kind}
+        for field in fields:
+            name, value = field.split("=", 1)
+            require(name not in identity, f"Markdown 诊断对象字段重复 {name}")
+            identity[name] = json.loads(value)
+        rows = table.splitlines()
+        require(rows[:2] == ["| 证据字段 | 值 |", "| --- | --- |"], f"{diagnosis_type} 缺少证据表")
+        evidence = {}
+        for line in rows[2:]:
+            row = re.fullmatch(r"\| `([^`]+)` \| `([^`]+)` \|", line)
+            require(row, f"Markdown 证据行格式错误 {line}")
+            require(row[1] not in evidence, f"Markdown 证据字段重复 {row[1]}")
+            evidence[row[1]] = json.loads(row[2])
+        report["diagnoses"].append({
+            "type": diagnosis_type, "target": identity,
+            "window": {"start_ns": int(window[1]), "end_ns": int(window[2])},
+            "confidence": confidence[1], "evidence": evidence,
+        })
+    return report
+
+
+def check_report_pair(report, rendered):
+    """对照 JSON 的 data 与解析后的 Markdown。跨快照返回 False，同批差异抛出异常，完全一致返回 True。"""
+    snapshot_id = report["snapshot_id"]
+    if snapshot_id != rendered["snapshot_id"]:
+        return False
+    for field in ("updated_ns", "final"):
+        require(json.dumps(report[field]) == json.dumps(rendered[field]), f"快照 {snapshot_id} 的 {field} 不一致")
+    diagnoses = report["diagnoses"]
+    require(isinstance(diagnoses, list), f"快照 {snapshot_id} 的 diagnoses 必须是数组")
+    require(len(diagnoses) == len(rendered["diagnoses"]), f"快照 {snapshot_id} 的告警数量不一致")
+    for index, (expected, actual) in enumerate(zip(diagnoses, rendered["diagnoses"]), 1):
+        # Python 的 True 和 1 相等，转回 JSON 后比较才能发现布尔证据被误写成数字。
+        require(expected.keys() == actual.keys(), f"快照 {snapshot_id} 第 {index} 条告警的字段不一致")
+        for field in actual:
+            require(json.dumps(expected[field], sort_keys=True) == json.dumps(actual[field], sort_keys=True),
+                    f"快照 {snapshot_id} 第 {index} 条告警的 {field} 不一致")
+    return True
 
 
 class QueryRecorder:

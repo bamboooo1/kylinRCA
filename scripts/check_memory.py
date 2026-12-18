@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-from validation_common import read_daemon_reports, require, save, start_daemon, stop_monitor
+from validation_common import (check_report_pair, parse_markdown_report, read_daemon_reports,
+                               require, save, start_daemon, stop_monitor)
 
 
 MIB = 1024 * 1024
@@ -59,7 +60,7 @@ def available_memory(load_bytes, minimum_available_mib=1024):
 def run_validation(args, output, *, minimum_available_mib=1024, duration=15, socket_path=None):
     """供完整和 Pi 验收复用，按给定负载时长、余量和 Socket 跑空闲、告警、恢复与清理。"""
     daemon = workload = None
-    result = {"passed": False}
+    result = {"passed": False, "report_checks": []}
     socket_path = socket_path or output / "daemon.sock"
     try:
         load_bytes = args.load_mib * MIB
@@ -133,12 +134,14 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
                         markdown = subprocess.check_output([*cli, "report", "--format", "markdown"],
                                                            text=True, timeout=4)
                         query_count += 1
-                        snapshot_id = frame["report"]["snapshot_id"]
-                        if f"**Snapshot ID** {snapshot_id}\n" in markdown:
-                            require(all(f"\n## {row['type']}\n" in markdown
-                                        for row in frame["report"]["diagnoses"]),
-                                    "Markdown 遗漏统一快照中的告警")
-                            (output / f"{name}.md").write_text(markdown)
+                        (output / f"{name}.md").write_text(markdown)
+                        rendered = parse_markdown_report(markdown)
+                        result["report_checks"].append({
+                            "phase": name, "json_snapshot_id": frame["report"]["snapshot_id"],
+                            "markdown_snapshot_id": rendered["snapshot_id"],
+                        })
+                        # 两次查询之间可能发布新快照。仅跨批时重新取样，同批内容不同立即失败。
+                        if check_report_pair(frame["report"], rendered):
                             return frame
                     time.sleep(0.04)
                 available_percent = available_by_sample_ns.values()
