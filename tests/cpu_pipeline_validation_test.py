@@ -28,7 +28,8 @@ def responses(oversubscribed=False):
             "window": {"start_ns": start_ns, "end_ns": end_ns},
             "evidence": {"scheduling_evidence_valid": True, "max_runqueue_delay_ns": 250_000},
         }] if busy else []
-        interval = {"window_start_ns": start_ns, "window_end_ns": end_ns}
+        interval = {"window_start_ns": start_ns, "window_end_ns": end_ns,
+                    "sample_start_ns": start_ns, "sample_end_ns": end_ns}
         data = {
             "status": {"sampling": {"cpu": "ok"}, "cpu_scheduling_evidence_valid": True},
             "report": {"diagnoses": diagnoses,
@@ -57,6 +58,16 @@ class CpuPipelineValidationTest(unittest.TestCase):
                 report = self.validate(responses(oversubscribed), oversubscribed)
                 self.assertTrue(report["passed"])
                 self.assertEqual(report["health_windows"], 6)
+
+    def test_rejects_cpu_samples_outside_public_window(self):
+        """在 [1s, 2s) 窗口中插入过期、边界相接和未来差分，验收必须失败。"""
+        for first, last in ((0, 1), (2, 3), (3, 4)):
+            with self.subTest(first=first, last=last):
+                rows = responses()
+                data_at(rows, 1, "report")["cpu"].update(
+                    sample_start_ns=first * SECOND_NS, sample_end_ns=last * SECOND_NS)
+                with self.assertRaisesRegex(ValueError, "无重叠"):
+                    self.validate(rows)
 
     def test_rejects_bad_identity_runtime_and_procfs_difference(self):
         for changes in ({"tid": 99}, {"runtime_valid": False}, {"runtime_ns": SECOND_NS + 101},
@@ -105,11 +116,13 @@ class CpuPipelineValidationTest(unittest.TestCase):
             self.validate(rows)
 
     def test_recovery_windows_must_begin_after_load(self):
-        rows = responses()
-        for index in (8, 9):
-            data_at(rows, index, "report")["cpu"]["window_start_ns"] = STOPPED_NS - 1
-        with self.assertRaisesRegex(ValueError, "idle/recovery windows"):
-            self.validate(rows)
+        for key in ("window_start_ns", "sample_start_ns"):
+            with self.subTest(key=key):
+                rows = responses()
+                for index in (8, 9):
+                    data_at(rows, index, "report")["cpu"][key] = STOPPED_NS - 1
+                with self.assertRaisesRegex(ValueError, "idle/recovery windows"):
+                    self.validate(rows)
 
 
 if __name__ == "__main__":

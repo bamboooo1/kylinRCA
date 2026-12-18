@@ -23,6 +23,8 @@ struct CpuThreadUsageObservation {
     uint64_t runtime_ns = 0;
     uint64_t runtime_window_ns = 0;
     uint64_t runtime_uncertainty_ns = 0;
+    uint64_t starttime_ticks = 0; // 识别同一个 TID 的不同生命周期。
+    uint64_t interval_ns = 0; // 相邻两次读取该线程 stat 的间隔。
 };
 
 /*
@@ -73,6 +75,7 @@ struct CpuUsageObservation {
     bool has_runtime_snapshots = false;
     uint64_t window_start_ns = 0;
     bool scheduling_evidence_valid = true;
+    uint64_t system_ticks = 0; // 系统使用率的分母，即两次 /proc/stat 总计数之差。
 };
 
 struct CpuStatSample {

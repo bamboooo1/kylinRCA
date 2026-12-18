@@ -110,7 +110,8 @@ void write_memory_status(std::ostream& output, const MemorySnapshot& memory)
            << ",\"read_failed\":" << processes.read_failed << "}}}";
 }
 
-void write_memory_top(std::ostream& output, const MemorySnapshot& memory, std::size_t limit)
+void write_memory_top(std::ostream& output, const MemorySnapshot& memory, std::size_t limit,
+                      uint64_t start_ns, uint64_t end_ns)
 {
     if (memory.processes.state == ProcessScanState::unavailable) {
         output << "null";
@@ -124,8 +125,10 @@ void write_memory_top(std::ostream& output, const MemorySnapshot& memory, std::s
             return left.rss_kib > right.rss_kib;
         return left.pid < right.pid;
     });
-    output << "{\"window_start_ns\":" << memory.window_start_ns
-           << ",\"window_end_ns\":" << memory.window_end_ns
+    output << "{\"window_start_ns\":" << start_ns
+           << ",\"window_end_ns\":" << end_ns
+           << ",\"sample_start_ns\":" << memory.window_start_ns
+           << ",\"sample_end_ns\":" << memory.window_end_ns
            << ",\"sort_by\":\"rss_kib_desc\",\"process_scan\":\"" << scan_name(memory.processes.state)
            << "\",\"items\":[";
     for (std::size_t index = 0; index < hotspots.size(); ++index) {
@@ -157,4 +160,34 @@ void append_memory_diagnoses(std::vector<Diagnosis>& diagnoses, const MemorySnap
             diagnosis.evidence.push_back({"oom_kills_delta", evidence.oom_kills_delta.value});
         diagnoses.push_back(std::move(diagnosis));
     }
+}
+
+void write_memory_stats(std::ostream& out, const MemorySnapshot& memory, uint64_t start_ns, uint64_t end_ns)
+{
+    const auto& window = memory.window;
+    if (!window.samples) {
+        out << "null";
+        return;
+    }
+    out << std::setprecision(std::numeric_limits<double>::max_digits10)
+        << "{\"window_start_ns\":" << start_ns << ",\"window_end_ns\":" << end_ns
+        << ",\"sample_count\":" << window.samples << ",\"sample_start_ns\":" << window.sample_start_ns
+        << ",\"sample_end_ns\":" << memory.window_end_ns << ",\"min_available_percent\":";
+    if (window.min_available_percent)
+        out << *window.min_available_percent << ",\"min_available_ns\":" << window.min_available_ns;
+    else
+        out << "null,\"min_available_ns\":null";
+    out << ",\"reclaim_duration_ns\":" << window.reclaim_duration_ns
+        << ",\"direct_reclaim_scanned_pages_delta\":";
+    if (window.reclaim_duration_ns)
+        out << window.reclaim_pages << ",\"direct_reclaim_scanned_pages_per_sec\":"
+            << 1e9 * window.reclaim_pages / window.reclaim_duration_ns;
+    else
+        out << "null,\"direct_reclaim_scanned_pages_per_sec\":null";
+    out << ",\"oom_intervals\":" << window.oom_intervals << ",\"oom_kills_delta\":";
+    if (window.oom_intervals)
+        out << window.oom_kills;
+    else
+        out << "null";
+    out << '}';
 }

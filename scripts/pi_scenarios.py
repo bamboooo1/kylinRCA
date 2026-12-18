@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from check_memory import run_validation as run_memory
 from io_validation import detach_loop_image
-from validation_common import query, require, run, save, start_daemon, stop_monitor
+from validation_common import QueryLog, query, require, run, save, start_daemon, stop_monitor
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("cpu", "syscall", "memory", "lock", "io")
@@ -235,13 +235,14 @@ def run_bpf_case(args, output, modules, result, *, legacy=False):
             required_diagnoses.clear()
         recovery_modules = required_diagnoses - {"cpu"}
         stopped_window = None
-        with (output / "cli-queries.jsonl").open("w", buffering=1) as log:
+        with (output / "cli-queries.jsonl").open("w", buffering=1) as queries:
+            query_log = QueryLog(queries)
             while True:
                 frame = {}
                 for command in ("status", "top", "report"):
                     argv = [str(args.build / "kylinrca_client"), "--socket", str(socket_path), command]
                     response = json.loads(run(argv))
-                    log.write(json.dumps(response) + "\n")
+                    query_log.write(response)
                     require(response["ok"] and response["command"] == command, f"CLI 查询失败：{command}")
                     frame[command] = response["data"]
                 status = frame["status"]

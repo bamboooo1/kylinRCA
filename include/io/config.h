@@ -14,7 +14,6 @@ struct IoAnalyzerConfig {
     std::size_t max_total_samples = 100000;
     std::size_t alert_consecutive_windows = 3;
     std::size_t recovery_consecutive_windows = 3; // 未满足异常条件的完整窗口可以确认恢复，包括空窗。
-    uint64_t window_ns = 1'000'000'000; // daemon 根据公共 window_ms 设置实际窗口长度。
 };
 
 // 主线程分别将设备过滤交给探针、将分析规则交给 worker。

@@ -1,3 +1,4 @@
+#include "analysis_window.h"
 #include "bpf_probe.h"
 #include "bpf_counter.h"
 #include "cpu/collector.h"
@@ -251,7 +252,7 @@ int main(int argc, char** argv)
         return 1;
 
     constexpr uint64_t second_ns = 1'000'000'000;
-    uint64_t next_tick_ns = (started_ns / second_ns + 1) * second_ns;
+    AnalysisWindow replay_window(started_ns, second_ns);
     EventQueue replay;
     if (lock)
         std::cout << "[LOCK PROBE] ready target_pid=" << options.pid << std::endl;
@@ -278,10 +279,8 @@ int main(int argc, char** argv)
         }
         collect();
         const uint64_t now_ns = options.replay_lock ? cpu_monotonic_ns() : 0;
-        if (now_ns >= next_tick_ns) {
+        if (replay_window.take_due(now_ns))
             replay.push(AnalysisTick{now_ns, std::nullopt, std::nullopt});
-            next_tick_ns = (now_ns / second_ns + 1) * second_ns;
-        }
     }
     probe.detach();
     if (consumer.drain() < 0)

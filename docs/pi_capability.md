@@ -369,7 +369,7 @@ bash scripts/deploy_pi.sh
 - 统一 daemon 的累计报告包含目标进程写入 `/dev/null` 的次数及正的耗时。CPU 热点包含目标负载的 PID/TID、正的使用率和有效的 BPF 运行时间，CPU 报告包含真实采集的事件。
 - Lock 与 I/O 在 `status` 中为 `false`，在 `top` 和 `report` 中为 `null`。完成后 daemon 正常退出并清理 Socket。
 
-结果路径由脚本打印。根目录的 `environment.json` 记录检出 SHA 和内核，`results.json` 记录最终是否通过，`pi-core/` 包含启动配置、CLI 查询原文、原始 Syscall 事件和分场景汇总。失败时根据该目录中的日志排查。此流程用于首次部署验收，结束后不会留下 daemon 后台服务。
+结果路径由脚本打印。根目录的 `environment.json` 记录检出 SHA 和内核，`results.json` 记录最终是否通过，`pi-core/` 包含启动配置、[CLI 查询日志](daemon_socket.md#验收查询日志)、原始 Syscall 事件和分场景汇总。失败时根据该目录中的日志排查。此流程用于首次部署验收，结束后不会留下 daemon 后台服务。
 
 ### 2026-11-29 实机结果
 

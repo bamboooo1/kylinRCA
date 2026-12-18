@@ -1,3 +1,4 @@
+#include "analysis_window.h"
 #include "daemon_analysis.h"
 #include "unix_socket_server.h"
 
@@ -129,6 +130,7 @@ void queue_unified_case(EventQueue& queue, const std::string& phase, const IoPro
         const bool unavailable = phase == "unified_unavailable" && end == last_second;
         AnalysisTick tick{};
         tick.timestamp_ns = end_ns;
+        tick.cpu_due_ns = end_ns;
         if (!unavailable) {
             tick.io = health;
             auto& cpu = tick.cpu.emplace();
@@ -147,6 +149,100 @@ void queue_unified_case(EventQueue& queue, const std::string& phase, const IoPro
                                    {State::valid, 0}, {State::valid, 0}, {}};
         queue.push(std::move(tick));
     }
+}
+
+// 在一个 5 秒公共窗内安排 5 份 CPU 差分和 10 次 Memory 采样。
+// 前半段出现高占用和 OOM，后半段已恢复。不同的系统 tick 增量用于检验加权。
+void queue_multisample(EventQueue& queue, DaemonAnalysisSettings& settings)
+{
+    using State = MemoryReadingState;
+    settings.common.window_ms = 5000;
+    settings.common.enable_memory = true;
+    settings.cpu_interval_ms = 1000;
+    settings.cpu.alert_consecutive_samples = 2;
+    settings.cpu.recovery_consecutive_samples = 2;
+    settings.memory.sample_interval_ms = 500;
+    for (uint64_t index = 1; index <= 10; ++index) {
+        AnalysisTick tick{};
+        tick.timestamp_ns = second_ns + index * 500'000'000;
+        const bool low = index <= 3;
+        tick.memory = MemorySample{tick.timestamp_ns, {State::valid, 1000}, {State::valid, low ? 20U : 500U},
+                                   {State::valid, index < 3 ? index * 2400 : 7200},
+                                   {State::valid, index < 2 ? 0U : 2U}, {}};
+        if (index % 2 == 0) {
+            auto& cpu = tick.cpu.emplace();
+            cpu.window_start_ns = tick.timestamp_ns - second_ns;
+            cpu.timestamp_ns = tick.timestamp_ns;
+            cpu.system_ticks = index <= 4 ? 200 : 100;
+            cpu.system_usage_percent = index <= 4 ? 90 : 20;
+            cpu.processes = {{100, "cpu", 70, {{101, "hot", cpu.system_usage_percent, true,
+                                                index <= 4 ? 900'000'000ULL : 200'000'000ULL, second_ns, 1}}}};
+            cpu_event delay{};
+            delay.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_CPU, sizeof(delay), tick.timestamp_ns, 301, 302};
+            delay.kind = CPU_EVENT_RUNQUEUE_DELAY;
+            delay.runqueue_delay_ns = index == 2 ? 8'000'000 : 3'000'000;
+            queue.push(delay);
+        }
+        queue.push(std::move(tick));
+    }
+}
+
+// 起点为 1 秒，16 秒后一次唤醒，三个完整窗口和一个尾窗各含一次调用。
+// 边界事件的开始时间在上一窗，完成时间决定归属。迟到事件仅影响生命周期统计。
+void queue_delayed(EventQueue& queue, DaemonAnalysisSettings& settings, bool exact)
+{
+    using State = MemoryReadingState;
+    settings.common.window_ms = 5000;
+    settings.common.enable_memory = true;
+    for (uint32_t number : {2, 0, 1, 3}) {
+        if (exact && number == 3) continue;
+        syscall_event call{};
+        call.header.pid = 100 + number;
+        call.syscall_id = SYS_write;
+        call.duration_ns = 20;
+        call.header.timestamp_ns = (1 + 5 * number) * second_ns - call.duration_ns;
+        queue.push(call);
+    }
+    AnalysisTick tick{};
+    tick.timestamp_ns = (exact ? 16 : 17) * second_ns;
+    tick.final = exact;
+    auto& cpu = tick.cpu.emplace();
+    cpu.window_start_ns = second_ns;
+    cpu.timestamp_ns = tick.timestamp_ns;
+    cpu.system_usage_percent = 70;
+    tick.memory = MemorySample{tick.timestamp_ns, {State::valid, 10'000}, {State::valid, 5000},
+                               {State::valid, 10}, {State::valid, 0}, {}};
+    queue.push(std::move(tick));
+    if (exact) return;
+    syscall_event late{};
+    late.header.pid = 999;
+    late.header.timestamp_ns = second_ns + 1;
+    late.syscall_id = SYS_read;
+    queue.push(late);
+    queue.push(AnalysisTick{17 * second_ns, std::nullopt, std::nullopt, false});
+    queue.push(AnalysisTick{17 * second_ns + 1, std::nullopt, std::nullopt, true});
+}
+
+// 回放 WSL 的 200ms 窗口。探针初始化可能到首窗截止后才建立基线，采样期限仍按启动时刻计算。
+void queue_cpu_startup(EventQueue& queue, DaemonAnalysisSettings& settings, uint64_t baseline_ns)
+{
+    settings.common.window_ms = 200;
+    settings.common.enable_syscall = settings.common.enable_lock = settings.common.enable_io = false;
+    settings.cpu.high_usage_threshold_percent = 1;
+    settings.cpu.recovery_threshold_percent = 0.5;
+    settings.cpu.alert_consecutive_samples = 1;
+    const auto push_sample = [&](uint64_t due, uint64_t start, uint64_t end, double usage) {
+        AnalysisTick tick{};
+        tick.cpu_due_ns = second_ns + due;
+        tick.timestamp_ns = tick.cpu_due_ns + 20'000'000;
+        auto& cpu = tick.cpu.emplace();
+        cpu.window_start_ns = second_ns + start;
+        cpu.timestamp_ns = second_ns + end;
+        cpu.system_usage_percent = usage;
+        queue.push(std::move(tick));
+    };
+    push_sample(200'000'000, baseline_ns, 261'201'888, 48.65);
+    push_sample(400'000'000, 261'201'888, 428'048'440, 38.02);
 }
 
 // 生成指定场景的快照和可选报告流，Socket 用例和 stdout 用例使用相同的真实 worker。
@@ -168,7 +264,15 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
         settings.common.enable_lock = false;
         settings.common.enable_io = false;
     }
-    if (unified_phase) {
+    if (phase == "cpu_late_start" || phase == "cpu_boundary_start" || phase == "cpu_partial_start") {
+        const auto baseline = phase == "cpu_late_start" ? 214'718'171 :
+                              phase == "cpu_boundary_start" ? 200'000'000 : 199'999'999;
+        queue_cpu_startup(queue, settings, baseline);
+    } else if (phase == "multisample") {
+        queue_multisample(queue, settings);
+    } else if (phase == "delayed" || phase == "exact_exit") {
+        queue_delayed(queue, settings, phase == "exact_exit");
+    } else if (unified_phase) {
         settings.syscall.min_samples = 10;
         settings.cpu.alert_consecutive_samples = 2;
         settings.cpu.recovery_consecutive_samples = 2;
@@ -183,6 +287,7 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
         for (uint32_t pid = 100; pid < 113; ++pid) {
             syscall_event completed_call{};
             completed_call.header.pid = pid;
+            completed_call.header.timestamp_ns = 2 * second_ns;
             completed_call.syscall_id = SYS_read;
             completed_call.duration_ns = (pid - 99) * 1'000'000;
             queue.push(completed_call);
@@ -218,7 +323,6 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
         second_process.process_usage_percent = 87.5;
         second_process.threads = {{211, "tie", 87.5, true, 875'000'000, second_ns, 2000}};
         usage.processes = {second_process, first_process};
-        queue.push(AnalysisTick{3 * second_ns, usage, health, false});
         if (memory_phase) {
             syscall_event pending_call{};
             pending_call.header.pid = 99999;
@@ -226,12 +330,11 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
             pending_call.header.timestamp_ns = 3 * second_ns + 1;
             pending_call.duration_ns = second_ns;
             queue.push(pending_call);
-            // 在下一个公共 tick 前连续结算两个 Memory 样本，检查其它热点是否仍属于上次公共窗。
+            // 连续采样不发布快照，到期后五个模块的热点一起切换。
             for (uint64_t index = 1; index <= 2; ++index) {
                 using State = MemoryReadingState;
                 AnalysisTick tick{};
-                tick.advance_window = false;
-                tick.timestamp_ns = 3 * second_ns + index * 250'000'000;
+                tick.timestamp_ns = 2 * second_ns + index * 250'000'000;
                 MemorySample sample{tick.timestamp_ns, {State::valid, 10'000}, {State::valid, 780},
                                     {State::valid, 2400 * index}, {State::valid, 0}, {}};
                 if (phase == "memory_unavailable" && index == 2)
@@ -244,9 +347,11 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
                     break;
             }
         }
+        if (phase != "memory_before_boundary")
+            queue.push(AnalysisTick{3 * second_ns, usage, health, false});
     } else if (phase == "tick_first_window" || phase == "tick_second_window" ||
                phase == "tick_catch_up") {
-        // 模拟三轮记录先到，定时消息稍后才入队。恰好在边界的记录按各模块原规则归属。
+        // 模拟三轮记录先到，定时消息稍后才入队。完成时间恰好在边界的记录进入下一窗。
         for (uint32_t window = 0; window < 3; ++window) {
             kylinrca_lock_event lock_wait{};
             const uint64_t lock_timestamp = window == 0 ? second_ns + 100'000'000
@@ -257,8 +362,14 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
             lock_wait.duration_ns = 50'000'000;
             lock_wait.futex_op = FUTEX_WAIT;
             queue.push(lock_wait);
+            syscall_event call{};
+            call.header.pid = 300 + window;
+            call.header.timestamp_ns = (window + 1) * second_ns - 10;
+            call.duration_ns = 10;
+            call.syscall_id = SYS_read;
+            queue.push(call);
 
-            auto completion = make_io_event((window + 2) * second_ns);
+            auto completion = make_io_event((window + 1) * second_ns);
             completion.dev_minor = window;
             queue.push(completion);
         }
@@ -321,40 +432,44 @@ void check_io_windows()
     SnapshotStore snapshots(DaemonSnapshot{});
     IoAnalyzerConfig io_settings;
     io_settings.latency_threshold_ns = 5; io_settings.min_samples = 1;
-    io_settings.window_ns = 100;
+    AnalysisWindow window(100, 100);
     IoAnalyzer io_analysis(100, io_settings);
     std::vector<IoReport> collected_reports;
-    // 模拟 daemon：在调用分析器后取走报告，在外部构造快照，不把输出回调注入分析器。
+    // 独立回放使用公共时间边界，分析器只保留最新结果。
     const auto collect = [&] {
-        const auto finished_reports = io_analysis.take_reports();
-        collected_reports.insert(collected_reports.end(), finished_reports.begin(), finished_reports.end());
         snapshots.publish(make_daemon_snapshot(kylinrca::AppConfig{}, AnalysisProgress{},
-                                               SyscallAnalyzer{}, SyscallAnalyzer{}, CpuUsageObservation{},
+                                               SyscallAnalyzer{}, SyscallAnalyzer{}, CpuWindow{},
                                                CpuAnalyzer{}, LockAnalyzer{},
                                                make_io_snapshot(true, io_analysis, IoProbeHealth{}),
                                                MemorySnapshot{}, std::nullopt));
     };
+    // 以指定时间触发公共窗口补算，收集每窗结果供后续逐份核对。
+    const auto advance = [&](uint64_t now) {
+        while (window.elapsed(now)) {
+            collected_reports.push_back(io_analysis.finish_window(window.end_ns()));
+            window.advance();
+            collect();
+        }
+    };
     EventQueue queue;
-    auto completion = make_io_event(200);
+    auto completion = make_io_event(199);
     require(queue.push_record(&completion, sizeof(completion)));
     completion.bytes = 0; // 修改原始事件后，队列中的字节数仍应保持不变，以验证队列保存独立副本。
     auto item = queue.try_pop();
     require(item && std::get<kylinrca_io_event>(*item).bytes == 4096);
     io_analysis.process(std::get<kylinrca_io_event>(*item));
     collect();
-    io_analysis.process(make_io_event(300)); // 新事件超过第一窗口边界，链路应先结算前窗，再接收此事件。
-    collect();
-    io_analysis.advance_window(200); // 已经过期的定时消息不得使窗口倒退或重复输出。
-    collect();
-    io_analysis.process(make_io_event(400));
-    collect();
-    io_analysis.advance_window(400);
-    collect();
+    advance(200);
+    io_analysis.process(make_io_event(200)); // 左端点属于新窗。
+    advance(300);
+    advance(200); // 时间回退不能重复结算。
+    io_analysis.process(make_io_event(300));
+    advance(400);
     require(collected_reports.size() == 3 && collected_reports[2].diagnoses.size() == 1);
     auto late = make_io_event(250);
     io_analysis.process(late);
     collect();
-    io_analysis.advance_window(700); // 连续推进三个空窗口，验证原有持续告警按规则恢复。
+    advance(700); // 连续推进三个空窗口，验证原有持续告警按规则恢复。
     collect();
     require(collected_reports.size() == 6 && collected_reports.back().diagnoses.empty());
     require(collected_reports[3].late_events == 1);
@@ -365,11 +480,13 @@ void check_io_windows()
     require(collected_reports.size() == 6); // 字段不合法的事件即使带有很大的时间戳，也不能推进窗口。
     io_analysis.process(make_io_event(750));
     collect();
-    io_analysis.flush(760); // 不足整窗的尾部只输出数据，不增加异常或恢复次数。
+    io_analysis.finish_window(760, false); // 不足整窗的尾部只输出数据，不增加异常或恢复次数。
     collect();
     // 同一截止时间重复退出不得重复生成报告；累计字节保留迟到事件，窗口样本不回写。
-    require(!io_analysis.flush(760));
-    require(io_analysis.take_reports().empty());
+    bool rejected = false;
+    try { io_analysis.finish_window(760, false); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected && collected_reports.size() == 6);
     auto captured_snapshot = snapshots.read();
     const auto& counters = io_analysis.counters();
     require(counters.bytes == 5 * 4096 && counters.writes == 5);
@@ -397,15 +514,10 @@ void check_io_windows()
     require(!queue.push_record(&completion, sizeof(completion)));
     completion = make_io_event(800);
     require(!queue.push_record(&completion, sizeof(completion)-1));
-    io_analysis.flush(780);
+    io_analysis.finish_window(780, false);
     collect();
     require(snapshots.read()->report_json != captured_json && captured_snapshot->report_json == captured_json);
-    IoAnalyzerConfig invalid_window;
-    invalid_window.window_ns = 0;
-    bool rejected = false;
-    try { IoAnalyzer invalid_analyzer(100, invalid_window); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    require(rejected);
+
 }
 
 } // 测试辅助代码命名空间结束
@@ -413,7 +525,7 @@ void check_io_windows()
 // CTest 可运行组件检查或读取合成报告流；传入 Socket 路径时提供可切换场景的查询服务。
 int main(int argc, char** argv)
 {
-    if (argc != 2)
+    if (argc != 2 && !(argc == 3 && std::string(argv[1]) == "--report-stream"))
         return 1;
     try {
         if (std::string(argv[1]) == "--self-test") {
@@ -428,7 +540,7 @@ int main(int argc, char** argv)
         }
         if (std::string(argv[1]) == "--report-stream") {
             std::string reports;
-            make_fixture_snapshot("io_tail", &reports);
+            make_fixture_snapshot(argc == 3 ? argv[2] : "io_tail", &reports);
             std::cout << reports;
             return 0;
         }

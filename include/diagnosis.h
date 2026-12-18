@@ -34,6 +34,8 @@ struct DiagnosisReport {
     uint64_t updated_ns = 0;
     bool final = false;
     std::vector<Diagnosis> diagnoses;
+    // 本窗真实采样中确认的告警，包含在窗口结束前已恢复或证据中断的类型。
+    std::vector<Diagnosis> window_diagnoses{};
 };
 
 #endif

@@ -11,17 +11,26 @@
 #include <utility>
 
 // 快照输出本窗有效统计和实际阈值。告警证据由已确认的触发窗口单独提供。
-void write_cpu_stats(std::ostream& out, const CpuUsageObservation& window, const CpuAnalyzer& analysis)
+void write_cpu_stats(std::ostream& out, const CpuWindow& window, const CpuAnalyzer& analysis,
+                     uint64_t start_ns, uint64_t end_ns)
 {
     const auto& config = analysis.config();
-    const auto& stats = analysis.diagnosis();
+    const auto& stats = window.waits;
     out << std::setprecision(std::numeric_limits<double>::max_digits10)
-        << "{\"window_start_ns\":" << window.window_start_ns
-        << ",\"window_end_ns\":" << window.timestamp_ns
+        << "{\"window_start_ns\":" << start_ns
+        << ",\"window_end_ns\":" << end_ns
+        << ",\"sample_start_ns\":" << window.sample_start_ns
+        << ",\"sample_end_ns\":" << window.sample_end_ns
+        << ",\"valid_duration_ns\":" << window.duration_ns
+        << ",\"sample_count\":" << window.samples
+        << ",\"failed_samples\":" << window.failed_samples
         << ",\"system_usage_percent\":" << window.system_usage_percent;
     if (window.scheduling_evidence_valid)
-        out << ",\"average_runqueue_delay_ns\":" << stats.average_runqueue_delay_ns
-            << ",\"max_runqueue_delay_ns\":" << stats.max_runqueue_delay_ns;
+        out << ",\"average_runqueue_delay_ns\":" << stats.average_runqueue_delay_ns()
+            << ",\"max_runqueue_delay_ns\":" << stats.max_runqueue_delay_ns
+            << ",\"runqueue_count\":" << stats.runqueue_count;
+    if (window.scheduling_evidence_valid && stats.tid)
+        out << ",\"victim_pid\":" << stats.pid << ",\"victim_tid\":" << stats.tid;
     out << ",\"thresholds\":{\"high_usage_threshold_percent\":" << config.high_usage_threshold_percent
         << ",\"recovery_threshold_percent\":" << config.recovery_threshold_percent
         << ",\"runqueue_delay_threshold_ns\":" << config.runqueue_delay_threshold_ns
@@ -73,7 +82,7 @@ void append_cpu_diagnoses(std::vector<Diagnosis>& diagnoses, const CpuAnalyzer& 
     diagnoses.push_back(std::move(diagnosis));
 }
 
-void write_cpu_top(std::ostream& output, const CpuUsageObservation& cpu_window, std::size_t limit)
+void write_cpu_top(std::ostream& output, const CpuWindow& cpu_window, std::size_t limit)
 {
     output << std::setprecision(std::numeric_limits<double>::max_digits10);
     struct CpuHotspot {
@@ -81,10 +90,9 @@ void write_cpu_top(std::ostream& output, const CpuUsageObservation& cpu_window, 
         const CpuThreadUsageObservation* metrics;
     };
     std::vector<CpuHotspot> hotspots;
-    for (const auto& process_usage : cpu_window.processes)
-        for (const auto& thread_usage : process_usage.threads)
-            if (std::isfinite(thread_usage.usage_percent) && thread_usage.usage_percent >= 0)
-                hotspots.push_back({process_usage.pid, &thread_usage});
+    for (const auto& [identity, thread] : cpu_window.threads)
+        if (std::isfinite(thread.usage_percent) && thread.usage_percent >= 0)
+            hotspots.push_back({identity.first, &thread});
     // 跨进程比较线程，使用率相同则按 PID 和 TID 排序，使热点顺序稳定。
     std::sort(hotspots.begin(), hotspots.end(), [](const auto& left, const auto& right) {
         if (left.metrics->usage_percent != right.metrics->usage_percent)

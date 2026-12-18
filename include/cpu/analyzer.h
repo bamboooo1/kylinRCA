@@ -2,6 +2,8 @@
 #define KYLINRCA_CPU_ANALYZER_H
 
 #include "cpu/config.h"
+#include "cpu/collector.h"
+#include <map>
 #include "event.h"
 
 #include <chrono>
@@ -12,7 +14,6 @@
 #include <unordered_map>
 #include <deque>
 
-struct CpuUsageObservation;
 
 struct CpuStats {
     /*
@@ -113,6 +114,8 @@ struct CpuDiagnosis {
     uint32_t victim_tid = 0;
     uint64_t victim_max_runqueue_delay_ns = 0;
 
+    uint64_t runqueue_count = 0;
+    uint64_t total_runqueue_delay_ns = 0;
     uint64_t average_runqueue_delay_ns = 0;
     uint64_t max_runqueue_delay_ns = 0;
 
@@ -120,6 +123,23 @@ struct CpuDiagnosis {
      * 当前已经连续观察到多少个异常或恢复样本。
      */
     std::size_t consecutive_samples = 0;
+};
+
+// 只汇总本公共窗口的有效差分。诊断的连续计数仍由 CpuAnalyzer 每个真实样本更新一次。
+struct CpuWindow {
+    uint64_t samples = 0;
+    uint64_t failed_samples = 0;
+    uint64_t sample_start_ns = 0;
+    uint64_t sample_end_ns = 0;
+    uint64_t duration_ns = 0;
+    uint64_t weight = 0;
+    double system_usage_percent = 0;
+    bool scheduling_evidence_valid = true;
+    CpuStats waits;
+    std::map<std::pair<uint32_t, uint32_t>, CpuThreadUsageObservation> threads;
+
+    // 在单次分析成功后调用。按系统总 tick 和各线程实际时长加权，等待时间按事件数汇总。
+    void add(const CpuUsageObservation& sample, const CpuDiagnosis& result);
 };
 
 struct CpuDiagnosisEvidence {
@@ -144,7 +164,7 @@ public:
      */
     bool process_usage(const CpuUsageObservation& observation);
 
-    // worker 在公共 tick 无有效 CPU 使用率时调用，撤下告警并中断连续确认，保留累计调度统计。
+    // worker 在 CPU 已到采样期限却无有效差分时调用，撤下告警并中断连续确认，保留累计调度统计。
     void invalidate_usage();
 
     const std::unordered_map<uint32_t, CpuStats>& stats() const;
