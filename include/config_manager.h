@@ -18,7 +18,9 @@ struct AppConfig {
     bool enable_cpu = true;
     bool enable_lock = true;
     bool enable_io = true;
-    bool enable_memory = false;
+    bool enable_memory = true;
+    bool embedded = false;
+    std::uint32_t resource_interval_ms = 5000; // 预留给自身资源采样线程，独立于公共窗口。
 };
 
 class ConfigManager {

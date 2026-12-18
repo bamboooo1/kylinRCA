@@ -55,26 +55,28 @@ inline std::vector<Field> read(std::istream& input)
         throw std::runtime_error("module config stream read failed");
     return fields;
 }
-// 整个字段必须是 uint32 十进制整数；设备号允许零，阈值和连续次数要求正数。
-inline uint32_t integer(std::string_view text, bool allow_zero, std::size_t line)
+// 公共和模块解析器传入原字段与闭区间。拒绝溢出、后缀和越界值，报错保留键名与行号。
+inline uint32_t integer(const Field& field, uint32_t low = 1, uint32_t high = UINT32_MAX)
 {
     uint32_t value = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-        (!allow_zero && !value))
-        fail(line, "expected " + std::string(allow_zero ? "uint32" : "positive uint32") + " integer");
+    const auto* end = field.value.data() + field.value.size();
+    const auto parsed = std::from_chars(field.value.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value < low || value > high)
+        fail(field.line, field.key + " must be an integer in [" +
+             std::to_string(low) + ", " + std::to_string(high) + "]");
     return value;
 }
 // 解析 0..100 的有限百分比，可含小数；拒绝符号、指数、单位后缀和非数值。
-inline double percent(std::string_view text, std::size_t line)
+inline double percent(const Field& field)
 {
+    const auto& text = field.value;
     double value = 0;
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value,
                                         std::chars_format::fixed);
     if (text.empty() || text.find_first_not_of("0123456789.") != std::string_view::npos ||
         parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
         !std::isfinite(value) || value < 0 || value > 100)
-        fail(line, "expected finite decimal percent in [0, 100]");
+        fail(field.line, field.key + " expected finite decimal percent in [0, 100]");
     return value;
 }
 // 各模块的 load 入口共用文件打开和错误路径包装，再调用对应模块自己的 parse。
