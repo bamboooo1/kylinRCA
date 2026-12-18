@@ -1,10 +1,12 @@
 """统一 daemon 回归：复用真实分析循环，检查五模块快照、队列、配置、Socket 和客户端查询。"""
 
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import select
+import signal
 import socket
 import stat
 import subprocess
@@ -19,7 +21,8 @@ DAEMON = sys.argv.pop(1)
 CLIENT = sys.argv.pop(1)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_daemon import SYSCALL_FAILURE_WORKLOAD, check_protocol
-from validation_common import QueryRecorder, check_report_pair, parse_markdown_report
+from validation_common import (QueryLog, QueryRecorder, check_report_pair, parse_markdown_report,
+                               read_daemon_reports, start_daemon, stop_monitor)
 
 
 def run_client(*args, stdout=subprocess.PIPE):
@@ -173,21 +176,90 @@ class DaemonQueryTest(unittest.TestCase):
     def test_tick_closes_lock_and_io_windows_without_mixing_events(self):
         for phase, window, ticks in (("tick_first_window", 0, 1),
                                      ("tick_second_window", 1, 2),
-                                     ("tick_catch_up", 1, 1)):
+                                     ("tick_catch_up", 1, 2)):
             with self.subTest(phase=phase):
                 self.publish(phase)
                 status = self.query("status")["data"]
                 self.assertEqual(status["completed_windows"], ticks)
                 top = self.query("top")["data"]
                 end_ns = (window + 2) * 1_000_000_000
+                self.assertEqual([item["pid"] for item in top["syscall"]["items"]], [300 + window])
                 self.assertEqual(top["lock"]["window_end_ns"], end_ns)
                 self.assertEqual(top["io"]["window_end_ns"], end_ns)
                 self.assertEqual([item["lock_addr"] for item in top["lock"]["items"]],
                                  [hex(0xaaa + window)])
                 self.assertEqual([item["dev_minor"] for item in top["io"]["items"]], [window])
 
-    def test_memory_ticks_publish_diagnoses_with_independent_window(self):
-        """独立 Memory 样本更新快照，并保留上次公共窗的热点和窗口边界。"""
+    def test_multisample_aggregation_and_transient_diagnoses(self):
+        """多个样本只发布一次。核对加权平均、调度证据、累计增量和窗内已恢复的异常。"""
+        self.publish("multisample")
+        status = self.query("status")["data"]
+        self.assertEqual(status["snapshot_id"], 1)
+        self.assertEqual(status["completed_windows"], 1)
+        self.assertEqual(status["cpu_sample_interval_ms"], 1000)
+        self.assertEqual(status["memory"]["sample_interval_ms"], 500)
+        frame = self.check_fixed_report()
+        cpu, memory = frame["cpu"], frame["memory"]
+        self.assertEqual((cpu["sample_count"], memory["sample_count"]), (5, 10))
+        self.assertEqual(frame["lock"]["thresholds"]["window_ns"], 5_000_000_000)
+        for name in ("cpu", "memory", "lock", "io"):
+            self.assertEqual(frame[name]["window_start_ns"], frame["window_start_ns"])
+            self.assertEqual(frame[name]["window_end_ns"], frame["window_end_ns"])
+        self.assertAlmostEqual(cpu["system_usage_percent"], 60)
+        self.assertEqual(cpu["average_runqueue_delay_ns"], 4_000_000)
+        self.assertEqual(cpu["max_runqueue_delay_ns"], 8_000_000)
+        self.assertEqual(cpu["victim_tid"], 302)
+        hot = self.query("top")["data"]["cpu"]["items"][0]
+        self.assertAlmostEqual(hot["usage_percent"], 48)
+        self.assertEqual(hot["runtime_ns"], 2_400_000_000)
+        self.assertEqual(memory["min_available_percent"], 2)
+        self.assertEqual(memory["min_available_ns"], 1_500_000_000)
+        self.assertEqual(memory["direct_reclaim_scanned_pages_delta"], 4800)
+        self.assertAlmostEqual(memory["direct_reclaim_scanned_pages_per_sec"], 4800 / 4.5)
+        self.assertEqual(memory["oom_kills_delta"], 2)
+        self.assertEqual(frame["diagnoses"], [])
+        history = {row["type"]: row for row in frame["window_diagnoses"]}
+        self.assertEqual(set(history), {"CPU_HIGH_USAGE", "MEMORY_PRESSURE", "MEMORY_RECLAIM_PRESSURE",
+                                        "MEMORY_OOM_RISK"})
+        self.assertEqual(history["MEMORY_OOM_RISK"]["evidence"]["oom_kills_delta"], 2)
+        self.assertEqual(history["MEMORY_OOM_RISK"]["window"]["end_ns"], 2_000_000_000)
+        self.assertEqual(history["CPU_HIGH_USAGE"]["window"]["end_ns"], 3_000_000_000)
+
+    def test_delayed_tick_replays_only_real_evidence(self):
+        """逐条检查 stdout 中所有补算结果，避免只验证最后一份快照。"""
+        for phase in ("delayed", "exact_exit"):
+            result = subprocess.run([FIXTURE, "--report-stream", phase], text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = [json.loads(line)["data"] for line in result.stdout.splitlines()]
+            self.assertEqual(len(rows), 4 if phase == "delayed" else 3)
+            for number, row in enumerate(rows, 1):
+                self.assertEqual(row["snapshot_id"], number)
+                self.assertEqual(row["completed_windows"], min(number, 3))
+                self.assertEqual(row["window_complete"], number <= 3)
+                self.assertEqual(row["window_start_ns"], (5 * number - 4) * 10**9)
+                self.assertEqual(row["window_end_ns"], (5 * number + 1) * 10**9 if number <= 3 else 17_000_000_001)
+                self.assertEqual(row["final"], number == len(rows))
+                pids = [entry["pid"] for entry in row["syscall"]["processes"]]
+                self.assertCountEqual(pids, list(range(100, 100 + number)) + ([999] if number == 4 else []))
+                for module in ("cpu", "memory"):
+                    if not row["final"]:
+                        self.assertIsNone(row[module])
+                    else:
+                        self.assertEqual(row[module]["sample_count"], 1)
+            self.assertEqual(rows[-1]["cpu"]["sample_start_ns"], 10**9)
+            self.assertIsNone(rows[-1]["memory"]["oom_kills_delta"])
+        self.publish("delayed")
+        self.assertEqual(self.query("status")["data"]["late_syscalls"], 1)
+        self.assertEqual([item["pid"] for item in self.query("top")["data"]["syscall"]["items"]], [103])
+
+    def test_memory_samples_wait_for_public_window(self):
+        """独立采样不发布，封窗后保留真实读数时间和同窗热点。"""
+        self.publish("memory_before_boundary")
+        previous = self.query("status")["data"]
+        self.assertEqual(previous["snapshot_id"], 1)
+        self.assertIsNone(previous["memory"]["sample"])
+        self.assertEqual(self.query("top")["data"]["syscall"]["items"][0]["pid"], 9999)
+
         self.publish("memory_baseline")
         status = self.query("status")["data"]
         self.assertEqual(status["memory"]["state"], "waiting_for_sample")
@@ -201,7 +273,8 @@ class DaemonQueryTest(unittest.TestCase):
         self.assertTrue(status["modules"]["memory"])
         self.assertEqual(status["memory"]["state"], "ok")
         self.assertEqual(status["memory"]["sample"]["oom_kills_delta"], {"state": "valid", "value": 0})
-        self.assertEqual(status["updated_ns"], 3_500_000_000)
+        self.assertEqual(status["updated_ns"], 3_000_000_000)
+        self.assertEqual(status["snapshot_id"], 2)
         self.assertEqual(status["completed_windows"], 2)
         result = run_client("--socket", self.socket_path, "report")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -209,7 +282,7 @@ class DaemonQueryTest(unittest.TestCase):
                             if row["type"].startswith("MEMORY_")]
         self.assertEqual(memory_diagnoses, [{
             "type": "MEMORY_PRESSURE", "target": {"kind": "system"},
-            "window": {"start_ns": 3_250_000_000, "end_ns": 3_500_000_000},
+            "window": {"start_ns": 2_250_000_000, "end_ns": 2_500_000_000},
             "confidence": "high",
             "evidence": {"mem_available_percent": 7.8, "direct_reclaim_scanned_pages_delta": 2400,
                          "direct_reclaim_scanned_pages_per_sec": 9600, "oom_kills_delta": 0},
@@ -394,6 +467,7 @@ class DaemonQueryTest(unittest.TestCase):
                 self.assertEqual(bool(result["progress_errors"]), bool(options))
 
     def test_live_validation_query_recorder(self):
+        """固定快照连续查询时保留每次响应，JSONL 中只有首份报告携带完整内容。"""
         self.publish("busy")
         output_path = Path(self.directory.name) / "queries.jsonl"
         with QueryRecorder(self.socket_path, output_path) as recorder:
@@ -402,7 +476,18 @@ class DaemonQueryTest(unittest.TestCase):
                 time.sleep(0.02)
         self.assertGreaterEqual(len(recorder.replies), 6)
         self.assertEqual({frame["command"] for frame in recorder.replies}, {"status", "top", "report"})
-        self.assertTrue(all(json.loads(line)["response"]["ok"] for line in output_path.read_text().splitlines()))
+        rows = [json.loads(line) for line in output_path.read_text().splitlines()]
+        self.assertEqual(len(rows), len(recorder.replies))
+        self.assertTrue(all(row["response"]["ok"] for row in rows))
+        self.assertEqual(rows[:3], recorder.replies[:3])
+        for index, row in enumerate(rows[3:], 3):
+            if row["command"] == "report":
+                self.assertEqual(row["response"]["report_ref"], 3)
+                self.assertEqual(row["response"]["data"],
+                                 {"snapshot_id": rows[2]["response"]["data"]["snapshot_id"]})
+                self.assertIs(recorder.replies[index]["response"], recorder.replies[2]["response"])
+            else:
+                self.assertEqual(row, recorder.replies[index])
         check_protocol(self.socket_path)
 
     def test_io_alert_recovery_tail_and_health(self):
@@ -709,6 +794,67 @@ def run_config_option(binary, args, success):
 
 
 class DaemonPipelineTest(unittest.TestCase):
+    def test_query_log_keeps_phase_and_snapshot_boundaries(self):
+        """即使跨过验收阶段，重复报告仍指向同文件首份原文。新快照和新日志独立记录。"""
+        output = io.StringIO()
+        log = QueryLog(output)
+        first = {"ok": True, "command": "report", "data": {"snapshot_id": 0, "diagnoses": []}}
+        second = {"ok": True, "command": "report", "data": {"snapshot_id": 1, "diagnoses": []}}
+        for phase, reply in (("idle", first), ("load", first), ("load", second), ("recovered", second)):
+            self.assertEqual(log.write(reply, phase=phase), reply)
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([row["phase"] for row in rows], ["idle", "load", "load", "recovered"])
+        self.assertEqual([row["response"].get("report_ref") for row in rows], [None, 1, None, 3])
+        self.assertEqual(rows[0]["response"], first)
+        self.assertEqual(rows[2]["response"], second)
+
+        # Pi CLI 日志直接存放响应，错误信息也应完整保留。
+        output = io.StringIO()
+        log = QueryLog(output)
+        failure = {"ok": False, "error": "broken"}
+        for reply in (second, failure, second):
+            log.write(reply)
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(rows[:2], [second, failure])
+        self.assertEqual(rows[2]["report_ref"], 1)
+
+    def test_query_log_rejects_inconsistent_snapshot(self):
+        """同编号的布尔证据变成数字时，保留两份报告并明确失败。"""
+        output = io.StringIO()
+        log = QueryLog(output)
+        log.write({"ok": True, "command": "report", "data": {"snapshot_id": 3, "final": False}})
+        with self.assertRaisesRegex(ValueError, "报告内容不一致"):
+            log.write({"ok": True, "command": "report", "data": {"snapshot_id": 3, "final": 0}})
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertIs(rows[0]["data"]["final"], False)
+        self.assertIs(type(rows[1]["data"]["final"]), int)
+
+    def test_cpu_startup_requires_real_overlap(self):
+        """基线在首窗末端或更晚时，差分和告警进入下一窗。重叠 1ns 仍按原期限结算。"""
+        for phase, baseline in (("cpu_late_start", 214_718_171), ("cpu_boundary_start", 200_000_000),
+                                ("cpu_partial_start", 199_999_999)):
+            with self.subTest(phase=phase):
+                stream = subprocess.check_output([FIXTURE, "--report-stream", phase], text=True, timeout=5)
+                first, second = [json.loads(line)["data"] for line in stream.splitlines()]
+                self.assertEqual(first["window_end_ns"], 1_200_000_000)
+                self.assertEqual(second["window_start_ns"], first["window_end_ns"])
+                if baseline >= 200_000_000:
+                    self.assertIsNone(first["cpu"])
+                    self.assertEqual(first["diagnoses"], [])
+                    self.assertEqual(first["window_diagnoses"], [])
+                    self.assertEqual(second["cpu"]["sample_count"], 2)
+                    owner = second
+                else:
+                    self.assertEqual(first["cpu"]["sample_count"], 1)
+                    self.assertEqual(second["cpu"]["sample_count"], 1)
+                    owner = first
+                self.assertEqual(owner["cpu"]["sample_start_ns"], 10**9 + baseline)
+                self.assertEqual(owner["window_diagnoses"][0]["window"],
+                                 {"start_ns": 10**9 + baseline, "end_ns": 1_261_201_888})
+                self.assertEqual(second["cpu"]["sample_end_ns"], 1_428_048_440)
+                self.assertEqual(sum(row["cpu"]["valid_duration_ns"] for row in (first, second) if row["cpu"]),
+                                 428_048_440 - baseline)
+
     def test_io_syscall_workload_compiles(self):
         # 实采时交给另一个 Python 进程执行，单独编译才能在无特权回归中发现字符串内部的语法错误。
         compile(SYSCALL_FAILURE_WORKLOAD, "I/O overlap Syscall workload", "exec")
@@ -728,6 +874,51 @@ class DaemonPipelineTest(unittest.TestCase):
         self.assertEqual(final["io_health"]["received"], 1)
         self.assertEqual(final["io_health"]["probe"]["pending"], 2)
         self.assertFalse(final["io"]["window_complete"])
+
+    def test_real_slow_memory_does_not_republish_old_samples(self):
+        """真实主循环以 100ms 封窗、250ms 采样，检查跨窗基线、空窗和 SIGINT 排空。"""
+        with tempfile.TemporaryDirectory(prefix="krca-slow-") as name:
+            directory = Path(name)
+            socket_path = directory / "daemon.sock"
+            (directory / "daemon.conf").write_text(
+                f"socket_path={socket_path}\nwindow_ms=100\nenable_memory=true\nenable_cpu=false\n"
+                "enable_lock=false\nenable_io=false\nenable_syscall=false\n")
+            rules = directory / "memory.conf"
+            rules.write_text("sample_interval_ms=250\n")
+            daemon = start_daemon(Path(DAEMON).parent, directory, options=["--memory-config", str(rules)])
+            try:
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    result = run_client("--socket", str(socket_path), "status")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    status = json.loads(result.stdout)["data"]
+                    self.assertEqual(status["completed_windows"], status["snapshot_id"])
+                    if status["completed_windows"] >= 8:
+                        break
+                    time.sleep(.05)
+                self.assertGreaterEqual(status["completed_windows"], 8)
+                daemon.send_signal(signal.SIGINT)
+                self.assertEqual(daemon.wait(timeout=5), 0)
+            finally:
+                stop_monitor(daemon)
+            self.assertFalse(socket_path.exists())
+            reports = read_daemon_reports(directory / "daemon.json")
+            self.assertEqual([row["final"] for row in reports], [False] * (len(reports) - 1) + [True])
+            self.assertTrue(all(row["cpu"] is None and row["io"] is None for row in reports))
+            samples = []
+            for index, row in enumerate(reports, 1):
+                self.assertEqual(row["completed_windows"], index if row["window_complete"] else index - 1)
+                if row["window_complete"]:
+                    self.assertEqual(row["window_end_ns"], status["started_ns"] + index * 100_000_000)
+                if row["memory"]:
+                    samples.append(row["memory"])
+                    self.assertEqual(samples[-1]["sample_count"], 1)
+            self.assertGreaterEqual(len(samples), 2)
+            self.assertLess(len(samples), status["completed_windows"])
+            self.assertIsNone(samples[0]["oom_kills_delta"])
+            for previous, current in zip(samples, samples[1:]):
+                self.assertEqual(previous["sample_end_ns"], current["sample_start_ns"])
+                self.assertGreater(current["sample_end_ns"], current["sample_start_ns"])
 
     def test_module_config_options(self):
         binary = DAEMON

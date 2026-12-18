@@ -16,11 +16,14 @@
 // 主线程生成的定时消息：携带截止时间和可选采样，通知分析线程推进窗口；不属于内核事件。
 struct AnalysisTick {
     uint64_t timestamp_ns;
-    std::optional<CpuUsageObservation> cpu; // 公共窗口到期时携带有效的 CPU 使用率和调度证据。
+    std::optional<CpuUsageObservation> cpu; // 独立采样时携带有效的 CPU 使用率和调度证据。
     std::optional<IoProbeHealth> io; // 最近读取的 I/O 内核健康计数，关闭模块时为空。
     bool final = false; // 退出前的最后一条定时消息，要求 Lock 和 I/O 结算尾窗。
     std::optional<MemorySample> memory = std::nullopt; // 没到 Memory 采样期限时为空；读数失败时仍携带样本状态。
-    bool advance_window = true; // 仅 Memory 到期时为 false，保留其他模块的窗口和最新结果。
+    // 同时到期时优先结算刚结束的窗口。CPU 差分还须与该窗口有实际重叠。
+    // CPU 采集失败时仍传入非零期限，区别于本次未到采样时间。
+    uint64_t cpu_due_ns = 0;
+    uint64_t memory_due_ns = 0;
 };
 
 //一条队列消息在某一时刻保存其中一种类型，并记录自己当前属于哪种类型。

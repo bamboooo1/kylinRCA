@@ -57,21 +57,18 @@ struct LockDiagnosis {
     所以一个 window_stats_ 就能够保存当前窗口内所有被观察到的锁对象。*/
 using LockProcessStats = std::map<uint32_t, std::map<uint64_t, LockStats>>;
 
-// worker 或独立工具持有分析器，按完成事件和定时消息推进锁等待统计。
+// worker 或独立工具持有分析器，按完成事件聚合，窗口边界由调用方提供。
 class LockAnalyzer {
 public:
-    // 创建分析器时检查窗口长度、等待阈值和最少线程数等规则，无效配置会抛出异常。
-    explicit LockAnalyzer(LockAnalyzerConfig config = {});
+    // 创建分析器时检查等待阈值和最少线程数等规则，无效配置会抛出异常。
+    explicit LockAnalyzer(LockAnalyzerConfig config = {}, uint64_t start_ns = 0);
 
     /*接收已完成的 futex 等待；拒绝无效事件和已经结算窗口的迟到事件。
         同一窗口内允许乱序；等待跨越窗口时，完整耗时计入其结束时间所在窗口。*/
     bool process(const kylinrca_lock_event& event);
 
-    /*调用方使用 CLOCK_MONOTONIC 定期推进窗口；无事件时也必须调用，才能恢复。*/
-    bool advance_window(uint64_t timestamp_ns);
-
-    // 停止采集并排空 RingBuffer 后推进到截止时间。需要报告的尾窗也会更新诊断。
-    bool flush(uint64_t timestamp_ns);
+    // 公共层已分发完本窗事件时调用。拒绝倒退或重复结算；空尾窗不累加恢复次数。
+    bool finish_window(uint64_t end_ns, bool complete = true);
 
     /*C++ 中的成员函数定义，作用是让外部代码能够读取 LockAnalyzer 内部的数据，但不能通过这些函数修改数据。*/
     const LockProcessStats& stats() const { return stats_; }
@@ -79,23 +76,20 @@ public:
     const LockAnalyzerConfig& config() const { return config_; }
     uint64_t window_start_ns() const { return report_start_ns_; }
     uint64_t window_end_ns() const { return report_end_ns_; }
-    // 首次初始化后返回当前收集窗口的右边界；恰好在边界结束的等待属于下一窗。
-    uint64_t next_window_end_ns() const { return current_start_ns_ + config_.window_ns; }
     uint64_t received_events() const { return received_events_; }
     uint64_t rejected_events() const { return rejected_events_; }
     uint64_t late_events() const { return late_events_; }
 
-    void reset(); //头文件中这些带分号的函数声明告诉编译器：这个类有哪些函数、接收什么参数、返回什么类型。具体怎么执行，写在 .cpp 文件里。
+    // 开始新一轮采集时，清空计数和告警，并使用本次公共时钟的起点。
+    void reset(uint64_t start_ns = 0);
 
 private:
-    void finish_window(uint64_t end_ns);
-    void recover(uint64_t windows);
+    void recover();
 
     LockAnalyzerConfig config_;
     LockProcessStats window_stats_; // 当前正在收集的窗口数据。
     LockProcessStats stats_; // 最近一次已经结算的窗口数据。
     LockDiagnosis diagnosis_; //当前的锁竞争诊断结果。
-    bool initialized_ = false;
     uint64_t current_start_ns_ = 0;
     uint64_t latest_event_ns_ = 0;
     uint64_t report_start_ns_ = 0; //最近一次对外报告的统计窗口的起止时间，既可以是有事件的窗口，也可以是空窗口。

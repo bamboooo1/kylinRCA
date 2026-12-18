@@ -30,6 +30,12 @@ kylinrca_lock_event wait_event(uint32_t tid) {
 int main(int argc, char** argv) {
     try {
         require(argc == 3);
+        require(!CpuConfig::load(argv[1]).sample_interval_ms);
+        std::istringstream custom_interval("sample_interval_ms=333\n");
+        require(CpuConfig::parse(custom_interval).sample_interval_ms == 333);
+        rejects<CpuConfig>("sample_interval_ms=0");
+        rejects<CpuConfig>("sample_interval_ms=60001");
+        rejects<CpuConfig>("sample_interval_ms=20\nsample_interval_ms=30");
         const auto cpu_default = CpuConfig::load(argv[1]).analyzer;
         const auto lock_default = LockConfig::load(argv[2]).analyzer;
         require(cpu_default.high_usage_threshold_percent == 80 &&
@@ -38,7 +44,7 @@ int main(int argc, char** argv) {
                 cpu_default.alert_consecutive_samples == 3 && cpu_default.recovery_consecutive_samples == 3);
         require(lock_default.minimum_wait_ns == 1000000 && lock_default.average_wait_threshold_ns == 10000000 &&
                 lock_default.max_wait_threshold_ns == 50000000 && lock_default.minimum_waiting_threads == 2 &&
-                lock_default.recovery_windows == 2 && lock_default.window_ns == 1000000000);
+                lock_default.recovery_windows == 2);
         std::istringstream empty_cpu(""), empty_lock("");
         require(CpuConfig::parse(empty_cpu).analyzer.high_usage_threshold_percent == 80);
         require(LockConfig::parse(empty_lock).analyzer.recovery_windows == 2);
@@ -56,7 +62,7 @@ int main(int argc, char** argv) {
         require(cpu.diagnosis().state == CpuDiagnosisState::HighUsage);
         require(cpu_control.diagnosis().state == CpuDiagnosisState::Normal);
         std::ostringstream cpu_report;
-        write_cpu_stats(cpu_report, usage, cpu);
+        write_cpu_stats(cpu_report, CpuWindow{}, cpu, 0, 1);
         const auto json = cpu_report.str();
         require(json.find("\"high_usage_threshold_percent\":12.5") != std::string::npos);
         require(json.find("\"runqueue_delay_threshold_ns\":123000") != std::string::npos);
@@ -70,23 +76,22 @@ int main(int argc, char** argv) {
         std::istringstream precise_text("high_usage_threshold_percent=80.123456789");
         CpuAnalyzer precise(CpuConfig::parse(precise_text).analyzer);
         std::ostringstream precise_report;
-        write_cpu_stats(precise_report, usage, precise);
+        write_cpu_stats(precise_report, CpuWindow{}, precise, 0, 1);
         require(precise_report.str().find("80.123456789") != std::string::npos);
 
         std::istringstream lock_text("minimum_wait_us=1\naverage_wait_threshold_us=2\n"
                                     "max_wait_threshold_us=3\nminimum_waiting_threads=2\nrecovery_windows=1");
         const auto lock_config = LockConfig::parse(lock_text).analyzer;
         LockAnalyzer locks(lock_config), lock_control;
-        locks.advance_window(0); lock_control.advance_window(0);
         for (uint32_t tid : {43, 44}) {
             require(locks.process(wait_event(tid)));
             require(lock_control.process(wait_event(tid)));
         }
-        locks.advance_window(1000000000); lock_control.advance_window(1000000000);
+        locks.finish_window(1000000000); lock_control.finish_window(1000000000);
         require(locks.diagnosis().state == LockDiagnosisState::Contention);
         require(lock_control.diagnosis().state == LockDiagnosisState::Normal);
         require(locks.stats().at(42).at(0x1000).wait_count == 2);
-        locks.advance_window(2000000000);
+        locks.finish_window(2000000000);
         require(locks.diagnosis().state == LockDiagnosisState::Normal);
 
         for (auto value : {"-1", "+1", "NaN", "inf", "101", "1e1", "80%", ".", "1.2.3"})

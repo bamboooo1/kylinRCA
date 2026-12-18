@@ -13,12 +13,15 @@ namespace kylinrca {
 struct AppConfig {
     LogLevel log_level = LogLevel::Info;
     std::string socket_path = "/run/kylinrca/kylinrca.sock"; //设定本机 CLI 和 daemon 通信时使用的 Socket 路径。
-    std::uint32_t window_ms = 1000; //默认每隔约 1 秒采样一次 CPU，Lock 也按 1 秒划分统计窗口。
+    std::uint32_t window_ms = 1000; //五模块共享的分析窗口，CPU 未指定采样间隔时沿用此值。
     bool enable_syscall = true;
     bool enable_cpu = true;
     bool enable_lock = true;
     bool enable_io = true;
     bool enable_memory = false;
+
+    // 各模块和报告统一使用单调时钟纳秒，配置文件仍以毫秒为单位。
+    uint64_t window_ns() const { return uint64_t{window_ms} * 1'000'000; }
 };
 
 class ConfigManager {

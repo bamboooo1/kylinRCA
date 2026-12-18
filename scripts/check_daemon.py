@@ -18,14 +18,15 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from check_cpu_pipeline import run_cpu_case, run_cpu_probe
+from check_cpu_pipeline import check_cpu_window, run_cpu_case, run_cpu_probe
 from check_io_probe import run_io_probe
 from check_lock_probe import run_lock_probe
 from check_lock_rca import run_case as run_lock_rca
 from check_memory import run_validation as run_memory
 from io_validation import detach_loop_image, validate
 from pi_scenarios import SYSCALL_FAILURE_WORKLOAD, run_pi_core_case
-from validation_common import QueryRecorder, query, read_daemon_reports, require, run, save, start_daemon, stop_monitor
+from validation_common import (QueryLog, QueryRecorder, query, read_daemon_reports, require, run, save,
+                               start_daemon, stop_monitor)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,17 +51,22 @@ def check_protocol(socket_path):
 
 
 def module_windows(reports, module):
-    """取模块首次发布的各个窗口，其他模块的 tick 可重复携带已完成窗口。"""
+    """按发布顺序核对模块边界，重复或偏移的窗口应使验收失败。"""
     diagnosis_types = {"cpu": {"CPU_HIGH_USAGE", "CPU_RUNQUEUE_PRESSURE"},
                        "lock": {"LOCK_CONTENTION"}, "io": {"IO_LATENCY"}}
-    windows = {}
+    windows = []
     for frame in reports:
         row = frame[module]
         if row is not None:
             diagnoses = [d for d in frame["diagnoses"] if d["type"] in diagnosis_types[module]]
-            windows.setdefault((row["window_start_ns"], row["window_end_ns"]),
-                               {**row, "diagnoses": diagnoses})
-    return list(windows.values())
+            require(row["window_start_ns"] == frame["window_start_ns"] and
+                    row["window_end_ns"] == frame["window_end_ns"] and
+                    (not windows or windows[-1]["window_end_ns"] <= row["window_start_ns"]),
+                    f"{module} 窗口重叠或公共边界不一致")
+            if module == "cpu":
+                check_cpu_window(row)
+            windows.append({**row, "diagnoses": diagnoses})
+    return windows
 
 
 def module_config_case(output, build, module, active):
@@ -211,7 +217,8 @@ def run_socket_case(build, run_directory):
         cpu_runtime_seen = False
         lock_addresses = {}
         deadline = time.monotonic() + 8
-        with (run_directory / "queries.jsonl").open("w") as query_log:
+        with (run_directory / "queries.jsonl").open("w") as queries:
+            query_log = QueryLog(queries)
             while time.monotonic() < deadline:
                 # 单次锁竞争很短，可能落在两次快照发布之间；持续制造六秒负载，逐个记录真实 PID。
                 if time.monotonic() < lock_load_deadline and lock_workloads[-1].poll() is not None:
@@ -226,7 +233,7 @@ def run_socket_case(build, run_directory):
                            for command in ("status", "top", "report")}
                 for command, reply in replies.items():
                     assert reply["ok"] and reply["command"] == command
-                    query_log.write(json.dumps({"command": command, "response": reply}) + "\n")
+                    query_log.write(reply, command=command)
                 hotspots = replies["top"]["data"]
                 for module, metric in (("syscall", "total_duration_ns"),
                                        ("cpu", "usage_percent"), ("lock", "total_wait_ns")):

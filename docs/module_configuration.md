@@ -21,7 +21,7 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 | --- | --- | --- |
 | `log_level` | `info` | `debug`、`info`、`warn` 或 `error` |
 | `socket_path` | `/run/kylinrca/kylinrca.sock` | 有效且能装入 Unix Socket 地址的绝对路径 |
-| `window_ms` | 1000 | 整数 1 到 60000，控制 CPU 采样及 Syscall、Lock、I/O 的公共 tick |
+| `window_ms` | 1000 | 整数 1 到 60000，控制五模块统一结算和快照发布 |
 | `enable_syscall`、`enable_cpu`、`enable_lock`、`enable_io` | `true` | 布尔值，Core-only 启动时须关闭 Lock 和 I/O |
 | `enable_memory` | `false` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
 
@@ -29,11 +29,16 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 
 | 字段 | 默认 | 规则 |
 | --- | --- | --- |
+| `sample_interval_ms` | 跟随 `window_ms` | 整数 1 到 60000，按实际采样差分计算使用率 |
 | `high_usage_threshold_percent` | 80 | 系统使用率达到此百分比时满足高使用条件 |
 | `recovery_threshold_percent` | 50 | 低于此百分比时可累计高使用恢复次数；须严格低于触发值 |
 | `runqueue_delay_threshold_us` | 10000 | 正 uint32，最大排队延迟门槛，读取后转为纳秒 |
 | `alert_consecutive_samples` | 3 | 正 uint32，确认所需连续异常样本数 |
 | `recovery_consecutive_samples` | 3 | 正 uint32，确认所需连续恢复样本数 |
+
+例如公共配置 `window_ms=5000`，CPU 文件 `sample_interval_ms=1000`，Memory 文件
+`sample_interval_ms=500`。三个期限独立运行，间隔可不整除窗口长度，也可比公共窗口长。
+未取得真实差分时，窗口不借用上一轮的指标。连续异常和恢复阈值仍按实际采样次数计算。
 
 百分比接受 0 到 100 之间的有限十进制值。日常调参可在 `report.data.cpu.thresholds` 核对实际生效值。
 

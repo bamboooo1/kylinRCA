@@ -112,6 +112,9 @@ def parse_markdown_report(markdown):
     if body.rstrip("\n") == "当前无告警。":
         return report
 
+    no_active = body.startswith("当前无告警。\n")
+    if no_active:
+        body = body.split("\n", 1)[1]
     require(body.startswith("## "), "Markdown 缺少告警或无告警说明")
     for section in body[3:].split("\n## "):
         diagnosis_type, details, table = section.rstrip("\n").split("\n\n")
@@ -134,11 +137,16 @@ def parse_markdown_report(markdown):
             require(row, f"Markdown 证据行格式错误 {line}")
             require(row[1] not in evidence, f"Markdown 证据字段重复 {row[1]}")
             evidence[row[1]] = json.loads(row[2])
-        report["diagnoses"].append({
+        key = "diagnoses"
+        if diagnosis_type.startswith("窗内确认 · "):
+            key = "window_diagnoses"
+            diagnosis_type = diagnosis_type[len("窗内确认 · "):]
+        report.setdefault(key, []).append({
             "type": diagnosis_type, "target": identity,
             "window": {"start_ns": int(window[1]), "end_ns": int(window[2])},
             "confidence": confidence[1], "evidence": evidence,
         })
+    require(no_active == (not report["diagnoses"]), "Markdown 当前告警与无告警说明矛盾")
     return report
 
 
@@ -149,16 +157,56 @@ def check_report_pair(report, rendered):
         return False
     for field in ("updated_ns", "final"):
         require(json.dumps(report[field]) == json.dumps(rendered[field]), f"快照 {snapshot_id} 的 {field} 不一致")
-    diagnoses = report["diagnoses"]
-    require(isinstance(diagnoses, list), f"快照 {snapshot_id} 的 diagnoses 必须是数组")
-    require(len(diagnoses) == len(rendered["diagnoses"]), f"快照 {snapshot_id} 的告警数量不一致")
-    for index, (expected, actual) in enumerate(zip(diagnoses, rendered["diagnoses"]), 1):
-        # Python 的 True 和 1 相等，转回 JSON 后比较才能发现布尔证据被误写成数字。
-        require(expected.keys() == actual.keys(), f"快照 {snapshot_id} 第 {index} 条告警的字段不一致")
-        for field in actual:
-            require(json.dumps(expected[field], sort_keys=True) == json.dumps(actual[field], sort_keys=True),
-                    f"快照 {snapshot_id} 第 {index} 条告警的 {field} 不一致")
+    for key in ("diagnoses", "window_diagnoses"):
+        diagnoses = report[key] if key == "diagnoses" else report.get(key, [])
+        parsed = rendered.get(key, [])
+        require(isinstance(diagnoses, list), f"快照 {snapshot_id} 的 {key} 必须是数组")
+        require(len(diagnoses) == len(parsed), f"快照 {snapshot_id} 的告警数量不一致 ({key})")
+        for index, (expected, actual) in enumerate(zip(diagnoses, parsed), 1):
+            # Python 的 True 和 1 相等，转回 JSON 后比较才能发现布尔证据被误写成数字。
+            require(expected.keys() == actual.keys(), f"快照 {snapshot_id} 第 {index} 条告警的字段不一致")
+            for field in actual:
+                require(json.dumps(expected[field], sort_keys=True) == json.dumps(actual[field], sort_keys=True),
+                        f"快照 {snapshot_id} 第 {index} 条告警的 {field} 不一致")
     return True
+
+
+class QueryLog:
+    """每个验收实例独占一份 JSONL。保留每次查询，同一快照的完整报告只写一次。"""
+
+    def __init__(self, output):
+        """接收已打开的空日志流，行号从 1 开始，只需记住最近一份报告。"""
+        self.output = output
+        self.line = 0
+        self.report = None
+        self.report_line = 0
+        self.report_json = None
+
+    def write(self, response, **metadata):
+        """写入 CLI 响应和可选的命令或阶段。返回完整响应，供后台验收复用同一份报告。"""
+        self.line += 1
+        entry = response
+        conflict = False
+        if response.get("ok") is True and response["command"] == "report":
+            snapshot_id = response["data"]["snapshot_id"]
+            # 按 JSON 比较，避免 Python 把布尔值与数字视为相同证据。
+            encoded = json.dumps(response, separators=(",", ":"))
+            if self.report is None or snapshot_id != self.report["data"]["snapshot_id"]:
+                self.report = response
+                self.report_json = encoded
+                self.report_line = self.line
+            elif encoded == self.report_json:
+                entry = {"ok": True, "command": "report", "data": {"snapshot_id": snapshot_id},
+                         "report_ref": self.report_line}
+                response = self.report
+            else:
+                # 同批内容改变时保留两份原文，不能用引用掩盖异常。
+                conflict = True
+        row = {**metadata, "response": entry} if metadata else entry
+        self.output.write(json.dumps(row, separators=(",", ":")) + "\n")
+        if conflict:
+            raise ValueError(f"快照 {snapshot_id} 的报告内容不一致，见日志第 {self.report_line} 和 {self.line} 行")
+        return response
 
 
 class QueryRecorder:
@@ -179,17 +227,16 @@ class QueryRecorder:
         return self
 
     def capture(self):
-        """每次保存完整响应及命令；出现连接、解码或错误响应时记录失败并结束采样。"""
+        """继续逐次查询和校验，内存中的重复报告共享原文。查询或写入失败时结束采样。"""
         try:
             with self.output_path.open("w") as output:
+                log = QueryLog(output)
                 while not self.stopped.is_set():
                     for command in ("status", "top", "report"):
                         reply = query(self.socket_path, command)
-                        if not reply["ok"]:
+                        if not reply["ok"] or reply["command"] != command:
                             raise ValueError(str(reply))
-                        frame = {"command": command, "response": reply}
-                        self.replies.append(frame)
-                        output.write(json.dumps(frame) + "\n")
+                        self.replies.append({"command": command, "response": log.write(reply, command=command)})
                     self.stopped.wait(0.2)
         except Exception as error:
             self.error = error

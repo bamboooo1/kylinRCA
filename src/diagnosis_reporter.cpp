@@ -135,8 +135,8 @@ std::string diagnosis_markdown(const DiagnosisReport& report)
            << "- **是否为最终报告** " << (report.final ? "是" : "否") << "\n\n";
     if (report.diagnoses.empty())
         output << "当前无告警。\n";
-    for (const auto& diagnosis : report.diagnoses) {
-        output << "## " << diagnosis.type << "\n\n"
+    const auto render = [&](const Diagnosis& diagnosis, const char* heading) {
+        output << "## " << heading << diagnosis.type << "\n\n"
                << "- **诊断对象** `" << target_name(diagnosis.target_kind) << '`';
         for (const auto& [name, value] : diagnosis.target_identity) {
             output << " `" << name << '=';
@@ -152,6 +152,10 @@ std::string diagnosis_markdown(const DiagnosisReport& report)
             output << "` |\n";
         }
         output << '\n';
-    }
+    };
+    for (const auto& diagnosis : report.diagnoses)
+        render(diagnosis, "");
+    for (const auto& diagnosis : report.window_diagnoses)
+        render(diagnosis, "窗内确认 · ");
     return output.str();
 }

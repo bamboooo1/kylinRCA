@@ -280,6 +280,8 @@ std::vector<CpuProcessUsageObservation> build_process_observations(
         thread.tid = static_cast<uint32_t>(sample.tid);
         thread.comm = sample.comm;
         thread.usage_percent = usage;
+        thread.starttime_ticks = sample.starttime_ticks;
+        thread.interval_ns = sample.sampled_at_ns - prior->second.sampled_at_ns;
         thread.runtime_valid = calculate_runtime_delta(prior->second, sample,
                                                        thread.runtime_ns,
                                                        thread.runtime_window_ns);
@@ -546,6 +548,7 @@ bool CpuUsageSampler::sample(std::optional<CpuUsageObservation>& observation)
         result.timestamp_ns = current.timestamp_ns;
         result.window_start_ns = previous_.timestamp_ns;
         result.system_usage_percent = usage;
+        result.system_ticks = cpu_total_time(current.system) - cpu_total_time(previous_.system);
         result.has_runtime_snapshots = true;
         result.scheduling_evidence_valid = current.probe_errors &&
                                            current.probe_errors == previous_.probe_errors;

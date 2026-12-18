@@ -1,3 +1,4 @@
+#include "analysis_window.h"
 #include "bpf_probe.h"
 #include "config_manager.h"
 #include "daemon_analysis.h"
@@ -18,7 +19,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <chrono>
 #include <csignal>
 #include <filesystem>
 #include <iostream>
@@ -33,7 +33,6 @@ namespace {
 using kylinrca::AppConfig;
 using kylinrca::Logger;
 using kylinrca::LogLevel;
-using namespace std::chrono_literals;
 
 // systemd 对配置错误不自动重试，修复配置后由管理员重新启动。
 constexpr int config_error = 2;
@@ -47,7 +46,7 @@ void request_stop(int)
 }
 
 // main 将探针目录及各模块配置交给主线程。目录为空时沿用构建路径，模块组合无效返回 2，运行故障返回 1。
-// 公共窗口与 Memory 各有期限，到期后复用队列通知 worker。正常停机返回 0。
+// 公共窗口、CPU 和 Memory 各有期限，到期后复用队列通知 worker。正常停机返回 0。
 // 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
 int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const CpuConfig& cpu_config,
         const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config,
@@ -108,21 +107,20 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
                          consumer, runtime_log)))
         return 1;
 
-    CpuUsageSampler sampler;
-    if (config.enable_cpu && !sampler.start(cpu_probe.object())) {
+    CpuUsageSampler cpu_sampler;
+    if (config.enable_cpu && !cpu_sampler.start(cpu_probe.object())) {
         runtime_log.log(LogLevel::Error, "cpu", "Cannot establish /proc and BPF snapshot baseline");
         return 1;
     }
 
-    const auto window = std::chrono::milliseconds(config.window_ms);
-    const auto memory_interval = std::chrono::milliseconds(memory_config.sample_interval_ms);
-    const auto sampling_started = std::chrono::steady_clock::now();
-    auto next_tick = sampling_started + window;
-    auto next_memory_sample = config.enable_memory ? sampling_started + memory_interval
-                                                   : std::chrono::steady_clock::time_point::max();
+    // 三个期限都从同一时刻按固定周期计算。这里仅决定唤醒时间，归窗由 worker 负责。
+    const auto cpu_interval_ms = cpu_config.sample_interval_ms.value_or(config.window_ms);
+    AnalysisWindow window(started_ns, config.window_ns());
+    AnalysisWindow cpu_clock(started_ns, uint64_t{cpu_interval_ms} * 1'000'000);
+    AnalysisWindow memory_clock(started_ns, uint64_t{memory_config.sample_interval_ms} * 1'000'000);
     ProcMemorySampler memory_sampler;
     DaemonAnalysisSettings analysis_settings{config, cpu_config.analyzer, lock_config.analyzer,
-                                             io_config.analyzer, memory_config, syscall_config.analyzer};
+                                             io_config.analyzer, memory_config, syscall_config.analyzer, cpu_interval_ms};
     SnapshotStore snapshots(initial_daemon_snapshot(analysis_settings, started_ns));
     UnixSocketServer query_server(config.socket_path, snapshots);
     try {
@@ -138,10 +136,12 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     int result = 0;
 
     for (;;) {
-        // 最多等待 100ms；两个期限取更早的一个，使 Memory 间隔可短于公共窗口。
-        const auto wait = std::min(next_tick, next_memory_sample) - std::chrono::steady_clock::now();
-        const auto poll_timeout = std::clamp(std::chrono::ceil<std::chrono::milliseconds>(wait), 0ms, 100ms);
-        const int error = consumer.poll(static_cast<int>(poll_timeout.count()));
+        // 最多等待 100ms（设计目的是保证主线程能够及时检查停止标志），取启用模块及公共窗口中最早的期限。
+        const auto next = std::min({window.end_ns(), config.enable_cpu ? cpu_clock.end_ns() : UINT64_MAX,
+                                    config.enable_memory ? memory_clock.end_ns() : UINT64_MAX});
+        const auto before_poll = cpu_monotonic_ns();
+        const auto wait_ms = next > before_poll ? (next - before_poll + 999'999) / 1'000'000 : 0;
+        const int error = consumer.poll(static_cast<int>(std::min<uint64_t>(wait_ms, 100)));
         if (error < 0 && error != -EINTR) {
             runtime_log.log(LogLevel::Error, "daemon", "Ring buffer poll failed");
             result = 1;
@@ -149,22 +149,23 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         }
         if (stop_requested.load(std::memory_order_relaxed))
             break;
-        const auto now = std::chrono::steady_clock::now();
-        if (now < next_tick && now < next_memory_sample)
+        const auto now = cpu_monotonic_ns();
+        if (now < next)
             continue;
 
+        // 本轮唤醒决定要处理的期限。错过多个采样点时只读一次，读数仍带自己的真实时间。
         AnalysisTick tick{};
-        if (now >= next_memory_sample) {
+        tick.timestamp_ns = now;
+        const auto window_due = window.take_due(now);
+        if (config.enable_memory) tick.memory_due_ns = memory_clock.take_due(now);
+        if (config.enable_cpu) tick.cpu_due_ns = cpu_clock.take_due(now);
+        if (tick.memory_due_ns)
             tick.memory = memory_sampler.sample(cpu_monotonic_ns(), stop_requested);
-            // 延迟后只采一次真实读数；用实际时间做差，不补造已经错过的窗口。
-            next_memory_sample = now + memory_interval;
-        }
         if (stop_requested.load(std::memory_order_relaxed))
             break;
-        tick.advance_window = std::chrono::steady_clock::now() >= next_tick;
-        if (tick.advance_window && config.enable_cpu && !sampler.sample(tick.cpu))
+        if (tick.cpu_due_ns && !cpu_sampler.sample(tick.cpu))
             runtime_log.log(LogLevel::Warn, "cpu", "Cannot read CPU snapshot");
-        if (tick.advance_window && config.enable_io) {
+        if (window_due && config.enable_io) {
             // 探针健康计数与已经采到的 I/O 事件独立；读取失败时报告缺失，保留事件窗口。
             tick.io.emplace();
             if (!read_io_probe_health(io_probe.object(), *tick.io)) {
@@ -172,12 +173,9 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
                 tick.io.reset();
             }
         }
-        tick.timestamp_ns = cpu_monotonic_ns();
-        if (tick.advance_window) {
-            // 推进公共窗口前先放入已可读的事件；仅采样 Memory 时直接发布，保留其他模块的窗口。
+        // CPU 差分和公共结算都需要先收到采样期间已可读的事件。
+        if (window_due || tick.cpu_due_ns)
             consumer.drain();
-            next_tick = std::chrono::steady_clock::now() + window;
-        }
         queue.push(std::move(tick));
     }
 

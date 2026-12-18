@@ -7,4 +7,5 @@ runqueue_delay_threshold_us=10000
 # 连续异常和恢复样本数，均为正 uint32。
 alert_consecutive_samples=3
 recovery_consecutive_samples=3
-# CPU 采样间隔使用公共配置的 window_ms，不在模块文件中重复定义。
+# 可选采样间隔，单位毫秒，范围 1..60000。省略时跟随公共 window_ms。
+# sample_interval_ms=1000

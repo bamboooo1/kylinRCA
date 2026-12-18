@@ -25,6 +25,18 @@ struct MemoryDiagnosis {
     MemoryEvidence evidence;
 };
 
+// 只累计属于当前公共窗口的真实样本。没有有效差分时保留缺失状态，避免把未知当作零。
+struct MemoryWindow {
+    uint64_t samples = 0;
+    uint64_t sample_start_ns = 0;
+    std::optional<double> min_available_percent;
+    uint64_t min_available_ns = 0;
+    uint64_t reclaim_pages = 0;
+    uint64_t reclaim_duration_ns = 0;
+    uint64_t oom_kills = 0;
+    uint64_t oom_intervals = 0;
+};
+
 // worker 的最新结果，快照生成时从这里读取状态、RSS 和告警证据。
 struct MemorySnapshot {
     MemorySamplingState state = MemorySamplingState::disabled;
@@ -36,6 +48,7 @@ struct MemorySnapshot {
     MemoryEvidence evidence;
     ProcessMemorySample processes;
     std::array<std::optional<MemoryDiagnosis>, 3> diagnoses;
+    MemoryWindow window{};
 };
 
 class MemoryAnalyzer {
@@ -46,6 +59,9 @@ public:
     // worker 每收到一个 Memory 样本结算一次。取相邻累计值的差，根据规则更新告警和快照；
     // 无效数据中断受影响规则的连续确认，RSS 的读数结果独立于系统级判断。
     void process(MemorySample sample);
+
+    // 公共层结算时取走窗口汇总和最后一轮真实读数。空窗不借用旧样本，跨窗基线和滞回计数保留。
+    MemorySnapshot finish_window();
 
     const MemorySnapshot& snapshot() const { return snapshot_; }
 

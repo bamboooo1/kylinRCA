@@ -83,6 +83,23 @@ void MemoryAnalyzer::process(MemorySample sample)
 
     const auto available = evidence.mem_available_percent;
     const auto reclaim = evidence.direct_reclaim_scanned_pages_per_sec;
+    auto& window = snapshot_.window;
+    if (!window.samples)
+        window.sample_start_ns = snapshot_.window_start_ns;
+    ++window.samples;
+    if (available && (!window.min_available_percent || *available < *window.min_available_percent)) {
+        window.min_available_percent = available;
+        window.min_available_ns = sample.timestamp_ns;
+    }
+    if (reclaim) {
+        window.reclaim_pages += evidence.direct_reclaim_scanned_pages_delta.value;
+        window.reclaim_duration_ns += sample.timestamp_ns - previous_sample_ns;
+    }
+    if (evidence.oom_kills_delta.state == MemoryReadingState::valid) {
+        window.oom_kills += evidence.oom_kills_delta.value;
+        ++window.oom_intervals;
+    }
+
     const bool low_memory = available && *available <= config_.available_trigger_percent;
     const bool memory_recovered = available && *available >= config_.available_recovery_percent;
     const bool high_reclaim = reclaim && *reclaim >= config_.direct_reclaim_trigger_pages_per_sec;
@@ -145,4 +162,18 @@ void MemoryAnalyzer::update(MemoryDiagnosisType type, Decision decision, bool hi
         }
         break;
     }
+}
+
+MemorySnapshot MemoryAnalyzer::finish_window()
+{
+    if (!snapshot_.window.samples) {
+        MemorySnapshot empty;
+        empty.sample_interval_ms = config_.sample_interval_ms;
+        if (snapshot_.state != MemorySamplingState::disabled)
+            empty.state = MemorySamplingState::waiting_for_sample;
+        return empty;
+    }
+    auto result = snapshot_;
+    snapshot_.window = {};
+    return result;
 }

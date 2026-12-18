@@ -14,7 +14,12 @@ CpuConfig CpuConfig::parse(std::istream& input)
     CpuConfig config;
     for (const auto& field : module_config::read(input)) {
         const auto& key = field.key;
-        if (key == "high_usage_threshold_percent")
+        if (key == "sample_interval_ms") {
+            const auto interval = module_config::integer(field.value, false, field.line);
+            if (interval > 60000)
+                module_config::fail(field.line, "CPU sample_interval_ms must be in 1..60000");
+            config.sample_interval_ms = interval;
+        } else if (key == "high_usage_threshold_percent")
             config.analyzer.high_usage_threshold_percent = module_config::percent(field.value, field.line);
         else if (key == "recovery_threshold_percent")
             config.analyzer.recovery_threshold_percent = module_config::percent(field.value, field.line);

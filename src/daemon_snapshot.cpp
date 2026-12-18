@@ -28,7 +28,7 @@ const char* sampling_name(bool enabled, bool ready, bool unavailable = false)
 
 // 汇总窗口是否可用及部分证据的有效性，查询者可以区分空闲、等待和采样中断。
 std::string make_status_json(const kylinrca::AppConfig& settings,
-                             const AnalysisProgress& progress, const CpuUsageObservation& cpu,
+                             const AnalysisProgress& progress, const CpuWindow& cpu,
                              const LockAnalyzer& lock, const IoSnapshot& io, const MemorySnapshot& memory,
                              const std::string& io_health)
 {
@@ -37,8 +37,12 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
            << "{\"state\":\"running\",\"pid\":" << getpid()
            << ",\"snapshot_id\":" << progress.snapshot_id
            << ",\"started_ns\":" << progress.started_ns
-           << ",\"updated_ns\":" << progress.updated_ns
+           << ",\"updated_ns\":" << progress.window_end_ns
            << ",\"completed_windows\":" << progress.completed_windows
+           << ",\"window_start_ns\":" << progress.window_start_ns
+           << ",\"window_end_ns\":" << progress.window_end_ns
+           << ",\"late_syscalls\":" << progress.late_syscalls
+           << ",\"cpu_sample_interval_ms\":" << progress.cpu_interval_ms
            << ",\"window_ms\":" << settings.window_ms
            << ",\"modules\":{\"syscall\":" << settings.enable_syscall
            << ",\"cpu\":" << settings.enable_cpu
@@ -49,12 +53,12 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
            << ",\"lock\":" << progress.lock_events
            << ",\"io\":" << progress.io_events << "},\"sampling\":{"
            << "\"syscall\":\"" << sampling_name(settings.enable_syscall, progress.completed_windows != 0)
-           << "\",\"cpu\":\"" << sampling_name(settings.enable_cpu, cpu.timestamp_ns != 0,
-                                                 progress.completed_windows && !cpu.timestamp_ns)
+           << "\",\"cpu\":\"" << sampling_name(settings.enable_cpu, cpu.samples != 0,
+                                                 cpu.failed_samples != 0)
            << "\",\"lock\":\"" << sampling_name(settings.enable_lock, lock.window_end_ns() != 0)
            << "\",\"io\":\"" << sampling_name(settings.enable_io, bool(io.report), io.report && !io.probe)
            << "\"},\"cpu_scheduling_evidence_valid\":";
-    if (settings.enable_cpu && cpu.timestamp_ns)
+    if (settings.enable_cpu && cpu.samples)
         output << cpu.scheduling_evidence_valid;
     else
         output << "null";
@@ -66,13 +70,13 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
 
 // 构建快照时收集各模块已确认的告警，两种格式共用返回的结果。
 std::vector<Diagnosis> collect_diagnoses(const std::optional<Diagnosis>& syscall,
-                                        const CpuAnalyzer& cpu, const LockAnalyzer& lock,
+                                        const CpuAnalyzer* cpu, const LockAnalyzer& lock,
                                         const IoSnapshot& io, const MemorySnapshot& memory)
 {
     std::vector<Diagnosis> diagnoses;
     if (syscall)
         diagnoses.push_back(*syscall);
-    append_cpu_diagnoses(diagnoses, cpu);
+    if (cpu) append_cpu_diagnoses(diagnoses, *cpu);
     append_lock_diagnoses(diagnoses, lock);
     if (io.report)
         append_io_diagnoses(diagnoses, *io.report);
@@ -111,7 +115,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const AnalysisProgress& progress,
                                   const SyscallAnalyzer& syscall_totals,
                                   const SyscallAnalyzer& syscall_window,
-                                  const CpuUsageObservation& cpu_window,
+                                  const CpuWindow& cpu_window,
                                   const CpuAnalyzer& cpu_analysis,
                                   const LockAnalyzer& lock_analysis,
                                   const IoSnapshot& io_state,
@@ -119,12 +123,12 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const std::optional<Diagnosis>& syscall_diagnosis)
 {
     // 先从分析器读取同一次发布的诊断。JSON 在发布前生成，Markdown 查询仍读取这个值。
-    DiagnosisReport diagnosis_report{progress.snapshot_id, progress.updated_ns, progress.final,
-                                     collect_diagnoses(syscall_diagnosis, cpu_analysis, lock_analysis,
-                                                       io_state, memory)};
+    DiagnosisReport diagnosis_report{progress.snapshot_id, progress.window_end_ns, progress.final,
+                                     collect_diagnoses(syscall_diagnosis, cpu_window.samples ? &cpu_analysis : nullptr,
+                                                       lock_analysis, io_state, memory), progress.window_diagnoses};
     std::ostringstream hotspots;
     hotspots << "{\"snapshot_id\":" << progress.snapshot_id
-             << ",\"updated_ns\":" << progress.updated_ns << ",\"limit\":" << hotspot_limit;
+             << ",\"updated_ns\":" << progress.window_end_ns << ",\"limit\":" << hotspot_limit;
     hotspots << ",\"syscall\":";
     if (settings.enable_syscall && progress.completed_windows) {
         hotspots << "{\"window_start_ns\":" << progress.window_start_ns
@@ -136,9 +140,11 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
         hotspots << "null";
     }
     hotspots << ",\"cpu\":";
-    if (settings.enable_cpu && cpu_window.timestamp_ns) {
-        hotspots << "{\"window_start_ns\":" << cpu_window.window_start_ns
-             << ",\"window_end_ns\":" << cpu_window.timestamp_ns
+    if (settings.enable_cpu && cpu_window.samples) {
+        hotspots << "{\"window_start_ns\":" << progress.window_start_ns
+             << ",\"window_end_ns\":" << progress.window_end_ns
+             << ",\"sample_start_ns\":" << cpu_window.sample_start_ns
+             << ",\"sample_end_ns\":" << cpu_window.sample_end_ns
              << ",\"sort_by\":\"usage_percent_desc\",\"items\":";
         write_cpu_top(hotspots, cpu_window, hotspot_limit);
         hotspots << '}';
@@ -168,7 +174,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
         hotspots << "null";
     }
     hotspots << ",\"memory\":";
-    write_memory_top(hotspots, memory, hotspot_limit);
+    write_memory_top(hotspots, memory, hotspot_limit, progress.window_start_ns, progress.window_end_ns);
     hotspots << '}';
 
     std::ostringstream health;
@@ -178,23 +184,27 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     std::ostringstream reports;
     reports << std::boolalpha << "{\"snapshot_id\":" << diagnosis_report.snapshot_id
             << ",\"updated_ns\":" << diagnosis_report.updated_ns << ",\"final\":" << diagnosis_report.final
+            << ",\"window_start_ns\":" << progress.window_start_ns
+            << ",\"window_end_ns\":" << progress.window_end_ns
+            << ",\"window_complete\":" << progress.complete
+            << ",\"completed_windows\":" << progress.completed_windows
             << ",\"syscall\":";
     if (settings.enable_syscall) {
         reports << "{\"since_ns\":" << progress.started_ns << ",\"until_ns\":"
-                << progress.updated_ns << ",\"processes\":";
+                << progress.window_end_ns << ",\"processes\":";
         write_syscall_stats(reports, syscall_totals);
         reports << '}';
     } else {
         reports << "null";
     }
     reports << ",\"cpu\":";
-    if (settings.enable_cpu && cpu_window.timestamp_ns)
-        write_cpu_stats(reports, cpu_window, cpu_analysis);
+    if (settings.enable_cpu && cpu_window.samples)
+        write_cpu_stats(reports, cpu_window, cpu_analysis, progress.window_start_ns, progress.window_end_ns);
     else
         reports << "null";
     reports << ",\"lock\":";
     if (settings.enable_lock && lock_analysis.window_end_ns())
-        write_lock_stats(reports, lock_analysis);
+        write_lock_stats(reports, lock_analysis, settings.window_ns());
     else
         reports << "null";
     reports << ",\"io\":";
@@ -202,11 +212,15 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
         write_io_stats(reports, *io_state.report);
     else
         reports << "null";
+    reports << ",\"memory\":";
+    write_memory_stats(reports, memory, progress.window_start_ns, progress.window_end_ns);
     // 退出时 Socket 即将关闭，最终 NDJSON 留下同批累计计数供核对。
     if (progress.final)
         reports << ",\"io_health\":" << io_health;
     reports << ",\"diagnoses\":";
     write_diagnoses_json(reports, diagnosis_report.diagnoses);
+    reports << ",\"window_diagnoses\":";
+    write_diagnoses_json(reports, diagnosis_report.window_diagnoses);
     reports << '}';
 
     return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory, io_health),
