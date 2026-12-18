@@ -54,6 +54,11 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         const SyscallConfig& syscall_config)
 {
     Logger runtime_log(config.log_level);
+    runtime_log.log(LogLevel::Debug, "config",
+                    std::string("profile=") + (config.embedded ? "embedded" : "full") +
+                    " window_ms=" + std::to_string(config.window_ms) +
+                    " sample_interval_ms=" + std::to_string(memory_config.sample_interval_ms) +
+                    " resource_interval_ms=" + std::to_string(config.resource_interval_ms));
     if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
         !config.enable_io && !config.enable_memory) {
         runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock, I/O or Memory");
@@ -99,8 +104,8 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
                           configure_cpu_namespace, consumer, runtime_log)) ||
         (config.enable_lock &&
          !lock_probe.start("lock", probe_path(KYLINRCA_LOCK_BPF_OBJECT).c_str(),
-                           [](bpf_object* object) { return configure_lock_probe(object, 0); },
-                           consumer, runtime_log)) ||
+                           [&](bpf_object* object) { return configure_lock_probe(object, lock_config.target_pid); },
+                           consumer, runtime_log, {"start_map", lock_config.capacity(config.embedded)})) ||
         // I/O 启动时传入设备配置函数，完成 events 接收登记和全部请求生命周期探针挂载。
         (config.enable_io &&
          !io_probe.start("io", probe_path(KYLINRCA_IO_BPF_OBJECT).c_str(),

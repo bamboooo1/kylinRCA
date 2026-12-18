@@ -14,14 +14,14 @@ IoConfig IoConfig::parse(std::istream& input)
     for (const auto& field : module_config::read(input)) {
         const auto& key = field.key;
         if (key == "latency_threshold_us")
-            config.analyzer.latency_threshold_ns = uint64_t{module_config::integer(field.value, false, field.line)} * 1000;
+            config.analyzer.latency_threshold_ns = uint64_t{module_config::integer(field)} * 1000;
         else if (key == "min_samples")
-            config.analyzer.min_samples = module_config::integer(field.value, false, field.line);
+            config.analyzer.min_samples = module_config::integer(field);
         else if (key == "device") {
             const auto colon = field.value.find(':');
             if (colon == std::string::npos) module_config::fail(field.line, "device must be MAJOR:MINOR");
-            module_config::integer(std::string_view(field.value).substr(0, colon), true, field.line);
-            module_config::integer(std::string_view(field.value).substr(colon + 1), true, field.line);
+            module_config::integer({key, field.value.substr(0, colon), field.line}, 0);
+            module_config::integer({key, field.value.substr(colon + 1), field.line}, 0);
             config.device = field.value;
         } else
             module_config::fail(field.line, "unknown I/O key: " + key);
