@@ -28,8 +28,8 @@ int main() {
         }
         check(validation.process_detailed(bad) == IoProcessResult::Invalid);
     }
-    check(validation.process_detailed(event(1000, 1)) == IoProcessResult::Late);
-    check(validation.process_detailed(event(2000, 1)) == IoProcessResult::Accepted);
+    check(validation.process_detailed(event(999, 1)) == IoProcessResult::Late);
+    check(validation.process_detailed(event(1000, 1)) == IoProcessResult::Accepted);
     auto validation_report = validation.finish_window(3000);
     check(validation_report.invalid_events == 7 && validation_report.late_events == 1);
     check(validation_report.devices.size() == 1 && validation_report.devices[0].count == 1);
@@ -40,10 +40,10 @@ int main() {
     check(bounded.process_detailed(event(2001, 1)) == IoProcessResult::CapacityDropped);
     check(bounded.finish_window(3000).capacity_drops == 1);
     check(bounded.counters().received == 2 && bounded.counters().capacity_drops == 1);
-    IoAnalyzer a(1000, {95, 10, 100, 2, 100000, 1, 1}); // 单窗口模式只用于原有指标测试
+    IoAnalyzer a(1000, {95, 10, 100, 2, 100000, 1, 1}); // 由测试显式划定结算边界。
     for (unsigned i=1;i<=100;++i) check(a.process(event(2000+i,i)));
     auto other=event(2101,10,2); other.status=1; check(a.process(other));
-    check(!a.process(event(1000,1)));
+    check(!a.process(event(999,1)));
     auto bad=event(2200,1); bad.header.version=99; check(!a.process(bad));
     check(!a.process(event(2200,1))); // 超过单设备样本容量，应拒收并计数。
     check(!a.process(event(2200,1,3))); // 超过设备跟踪容量，应拒收并计数。

@@ -23,7 +23,7 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 | `resource_interval_ms` | 5000 | 整数 1000 到 60000 ms，资源线程使用的独立周期，实际采样依赖 #64 |
 | `log_level` | `info` | `debug`、`info`、`warn` 或 `error` |
 | `socket_path` | `/run/kylinrca/kylinrca.sock` | 有效且能装入 Unix Socket 地址的绝对路径 |
-| `window_ms` | 1000 | 整数 1 到 60000，控制 CPU 采样及 Syscall、Lock、I/O 的公共 tick |
+| `window_ms` | 1000 | 整数 1 到 60000，控制五模块统一结算和快照发布 |
 | `enable_syscall`、`enable_cpu`、`enable_lock`、`enable_io` | `true` | 布尔值，Core-only 启动时须关闭 Lock 和 I/O |
 | `enable_memory` | `true` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
 
@@ -32,8 +32,9 @@ embedded 只把公共窗口改为 2000 ms、资源周期改为 10000 ms、Lock �
 正式配置已有的 `window_ms=1000` 仍会生效，验证预设时需要注释该行。
 升级注意：旧配置省略 enable_memory 时，Memory 从默认关闭变为开启，会定期扫描 procfs。显式写 enable_memory=false 仍关闭。安装器保留已有配置，旧示例中的 false 不会自动改为 true。
 
-公共窗口看 `status.data.completed_windows`，Memory 看 `status.data.memory.sample.end_ns`。
-单独更新 Memory 也会换快照，不能用快照数替代窗口数。资源周期可在 debug 启动日志核对，
+公共窗口看 `status.data.completed_windows`。Memory 独立采样时不额外发布快照，
+可在封窗后查看 `report.data.memory.sample_count` 和 `status.data.memory.sample.end_ns`。
+资源周期可在 debug 启动日志核对，
 等 #64 提供资源记录后再比较相邻记录的单调时间。当前没有启动资源线程或生成资源文件。
 
 所有整数均使用十进制，正 uint32 为 1 到 4294967295。百分比默认范围为 0 到 100。
@@ -43,11 +44,16 @@ embedded 只把公共窗口改为 2000 ms、资源周期改为 10000 ms、Lock �
 
 | 字段 | 默认 | 规则 |
 | --- | --- | --- |
+| `sample_interval_ms` | 跟随 `window_ms` | 整数 1 到 60000，按实际采样差分计算使用率 |
 | `high_usage_threshold_percent` | 80 | 系统使用率达到此百分比时满足高使用条件 |
 | `recovery_threshold_percent` | 50 | 低于此百分比时可累计高使用恢复次数；须严格低于触发值 |
 | `runqueue_delay_threshold_us` | 10000 | 正 uint32，最大排队延迟门槛，读取后转为纳秒 |
 | `alert_consecutive_samples` | 3 | 正 uint32，确认所需连续异常样本数 |
 | `recovery_consecutive_samples` | 3 | 正 uint32，确认所需连续恢复样本数 |
+
+例如公共配置 `window_ms=5000`，CPU 文件 `sample_interval_ms=1000`，Memory 文件
+`sample_interval_ms=500`。三个期限独立运行，间隔可不整除窗口长度，也可比公共窗口长。
+未取得真实差分时，窗口不借用上一轮的指标。连续异常和恢复阈值仍按实际采样次数计算。
 
 百分比接受 0 到 100 之间的有限十进制值。日常调参可在 `report.data.cpu.thresholds` 核对实际生效值。
 

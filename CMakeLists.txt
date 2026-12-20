@@ -129,6 +129,8 @@ endforeach()
 
 # 单元测试使用生产库。只在仍使用 assert 的测试翻译单元中保留断言，发布构建也检查结果。
 enable_testing()
+add_executable(kylinrca_analysis_window_test tests/analysis_window_test.cpp)
+add_test(NAME analysis_window COMMAND kylinrca_analysis_window_test)
 add_executable(kylinrca_syscall_analyzer_smoke tests/syscall_analyzer_smoke.cpp)
 target_link_libraries(kylinrca_syscall_analyzer_smoke PRIVATE kylinrca_syscall_analysis)
 add_test(NAME syscall_analyzer COMMAND kylinrca_syscall_analyzer_smoke)

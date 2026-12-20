@@ -50,10 +50,14 @@ Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在
 | `state` | 服务可查询期间为 running；启动失败不提供查询服务 |
 | `pid` | daemon 自身 PID |
 | `started_ns` | 本次开始初始化采集时的单调时钟时间 |
-| `updated_ns` | 当前快照对应的 tick 时间，首次为 started_ns |
+| `updated_ns` | 当前公共窗口的结算截止时间，首次为 started_ns |
 | `snapshot_id` | 本次 daemon 运行内递增的发布序号；同一 tick 的多次发布也各有一个序号 |
-| `completed_windows` | 已处理的公共 tick 数，启动时为 0，最终尾窗与单独的 Memory tick 均不计入 |
-| `window_ms` | 公共采样周期，Memory 有单独的 `sample_interval_ms` |
+| `completed_windows` | 已结算的完整窗口数，启动时为 0。延迟唤醒可增加多次，尾窗不计入 |
+| `window_ms` | 公共结算周期。CPU 和 Memory 分别配置采样周期 |
+| `window_start_ns`、`window_end_ns` | 本批公共窗口边界，初始快照两者均为 `started_ns` |
+| `cpu_sample_interval_ms` | CPU 的生效采样间隔，未配置时等于 `window_ms` |
+| `late_syscalls` | 完成时间早于当前窗口起点、只能纳入运行期累计的调用数 |
+| `pending_events` | Syscall、Lock、I/O 跨窗暂存区的总容量 `capacity`、发布时深度 `depth`、运行期峰值 `peak` 和累计丢弃数 `capacity_drops` |
 | `modules` | syscall/cpu/lock/io/memory 的实际启用状态 |
 | `processed_events` | 分析线程自启动以来消费的四类事件数量，不包含 tick |
 | `sampling` | syscall/cpu/lock/io 的采样状态，取值为 disabled、waiting_for_sample、ok、unavailable |
@@ -61,10 +65,13 @@ Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在
 | `io` | I/O 累计读写、字节、无效/迟到/容量丢弃和 `probe` 计数；禁用时为 null |
 | `memory` | Memory 采样状态、采样间隔和最近样本 |
 
-消费计数包含随后被分析器拒绝的事件，并非 BPF 内核总数。I/O 累计迟到计数为 `status.data.io.late_events`，
+消费计数包含随后被分析器拒绝的事件。跨窗暂存事件在交给分析器时计入 `processed_events`。
+所有未来窗口共用 65,536 条额度，超限时只丢弃新到的跨窗事件，计入 `pending_events.capacity_drops`，
+不计入消费量、入口队列丢弃或 I/O 模块内部的容量丢弃。I/O 累计迟到计数为 `status.data.io.late_events`，
 Lock 分析器的细分计数在 `report.data.lock`。
 所有时间戳和耗时以纳秒计；时间戳使用 CLOCK_MONOTONIC，不是日历时间。
-Syscall、Lock 和 I/O 结算的空窗仍是可用窗口。CPU 当前使用率不可用时会中断连续确认并撤下 CPU 告警。
+Syscall、Lock 和 I/O 结算的空窗仍是可用窗口。CPU 未到采样期限的空窗为 `waiting_for_sample`。
+到期却没有有效差分将中断连续确认并标记 `unavailable`。同窗已有有效样本时保留汇总及 `failed_samples`。
 CPU 使用率可读但调度证据不足时，保留使用率规则；I/O 健康读数缺失时 `status.data.io.probe=null`，
 该窗口已经收到的 I/O 事件仍可参与分析。
 
@@ -84,31 +91,44 @@ sort_by、items。未启用或没有已结算结果时为 null，有窗口但没
 主指标相同，按 PID/调用编号、PID/TID、PID/锁地址或设备主/次编号升序；每模块最多 10 项。
 CPU 百分比保留可回读精度。锁地址使用十六进制字符串，避免浮点数转换损失。
 
-Syscall 按两次 tick 之间消费的已完成调用统计，发布后清空本轮记录；它的 tick 区间
-与事件真实时间可能因队列和缓冲区排空略有偏差，累计结果另存于 report。
-CPU 使用 /proc 和 BPF runtime 的真实采样窗口，runtime_valid=false 表示读数不可用，
-不能解释成零运行时间；本轮未取得 CPU 观测时为 null。
+Syscall、Lock、I/O 以完成时间归入 `[window_start_ns, window_end_ns)`。恰好落在右边界的事件进入下一窗。
+Syscall 的运行期累计结果另存于 report。CPU 使用真实差分加权，`runtime_valid=false` 表示运行证据不可用。
+CPU 和 Memory 的 `sample_start_ns`、`sample_end_ns` 单列实际采样时间，前者覆盖有效差分，后者标记最后一轮 RSS 样本。
+没有读数的窗口不显示旧热点。
 Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名有样本设备，
 没有样本但仍处于恢复观察的告警保留在 report，不作为本轮热点。
 
-模块各自保留时间边界。I/O 还含 window_complete，
+各模块热点使用同一对公共时间边界。I/O 还含 `window_complete`，
 最终不足整窗的结果为 false，尾窗不改变连续异常/恢复次数。
 
 ## report
 
-外层含 `snapshot_id`、`updated_ns`、`final`、`diagnoses` 和四个模块明细。
-禁用的模块和还没有窗口的 CPU、Lock、I/O 明细为 `null`。
+外层含 `snapshot_id`、`updated_ns`、`final`、`window_start_ns`、`window_end_ns`、
+`window_complete`、`completed_windows`、`pending_events`、`diagnoses`、`window_diagnoses` 和五个模块明细。
+禁用的模块和还没有窗口的 CPU、Lock、I/O、Memory 明细为 `null`。
+`pending_events` 与同一快照的 status 一致。实采脚本读取逐窗报告时会检查是否发生过暂存丢弃。
 
 - `data.syscall` 含 `since_ns`、`until_ns` 和 `processes`。累计表会清理已退出且超过 60 秒无事件的进程。
 - `data.cpu` 含系统使用率、有效的调度等待汇总、窗口和实际配置 `thresholds`。
-  各线程的使用率与 runtime 有效性见 `top.data.cpu.items`。
+  `sample_count` 只统计有效差分，`valid_duration_ns` 为它们的真实时长之和。`sample_start_ns` 到
+  `sample_end_ns` 是首尾读数的跨度，期间可能有采样中断。各线程使用率与 runtime 有效性见 `top.data.cpu.items`。
+- `data.memory` 有 `sample_count`、`sample_start_ns`、`sample_end_ns`、`min_available_percent`、
+  `min_available_ns`、`reclaim_duration_ns`、`direct_reclaim_scanned_pages_delta`、
+  `direct_reclaim_scanned_pages_per_sec`、`oom_intervals` 和 `oom_kills_delta`。
+  增量仅累加有效差分，没有有效区间时为 `null`。`status.data.memory.sample` 仍是本窗最后一次真实采样。
 - `data.lock` 含当前窗口的逐锁等待指标、阈值和分析器的累计接收、拒收与迟到计数。
 - `data.io` 含已结算窗口的设备样本数、字节、读写次数、错误、平均延迟、P95/P99 及窗口拒收计数。
   `window_abnormal` 是当窗的指标判断，尚待确认的连续次数在设备统计中。活动告警的连续次数在其证据中。
 - `data.diagnoses` 是五模块当前已确认的告警数组。每项含 `type`、`target`、`window`、
   `confidence` 和 `evidence`。恢复观察期间，`window` 仍指向最近一次满足条件的证据窗口。
+  CPU 或 Memory 尚未到采样期限时，即使本窗明细为 `null`，活动告警仍在，证据时间保持不变。
+  空窗不会把此前的触发重复记入 `window_diagnoses`。
   Lock 和 I/O 的 `evidence.recovery_windows` 表示当前恢复进度。告警恢复后从数组撤下，
   可结合 `status.data.sampling` 和 `status.data.memory` 确认采样可用性。
+
+- `data.window_diagnoses` 保留本窗真实采样中确认的 CPU 和 Memory 告警。每种类型保留一份，
+  较高置信度优先，同级取首次。它和当前告警可重叠。窗内 OOM 后已经恢复时，
+  这里仍能查到触发时间和证据，`diagnoses` 中已无对应的活动告警。
 
 | 类型 | 责任对象及证据 |
 | --- | --- |
@@ -131,14 +151,31 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
 固定快照回归和 Memory 实采共用 `scripts/validation_common.py` 的报告校验逻辑。编号相同时，
 核对更新时间、最终报告标记和告警数量，再逐条核对异常类型、诊断对象、证据窗口、置信度及全部证据。
 例如证据中的布尔值 `true` 与数字 `1` 视为不同。JSON 中 `diagnoses` 为空数组时，
-Markdown 正文只能显示“当前无告警。”。
+Markdown 会显示“当前无告警。”，随后仍可列出以“窗内确认 · ”开头的历史证据。
+两个数组分别核对，禁止把历史证据混入当前告警。
 
 - 固定快照回归期间不发布新快照，两种格式的编号必须相同。跨窗用例会主动在两次查询之间发布新快照，
   验证旧 JSON 不会与新 Markdown 比较。
 - `scripts/check_memory.py` 在空闲、负载、恢复三个阶段分别取样。若查询跨越快照，
   脚本会在阶段时限内重新取样。同批内容有差异时立即报错。
   验收目录中 `results.json` 的 `report_checks` 记录每次对照的阶段及两个编号。
-  可用编号在 `queries.jsonl` 查找 JSON，并与各阶段保存的 `idle.md`、`load.md`、`recovered.md` 核对。
+  可用编号在 `queries.jsonl` 查找完整报告，并与各阶段保存的 `idle.md`、`load.md`、`recovered.md` 核对。
+
+### 验收查询日志
+
+`check_daemon.py`、`check_memory.py` 和 Pi 场景的循环查询仍逐次执行、校验并记录。
+同一个 daemon 的快照编号递增。日志逐行保留 `status`、`top` 和每个快照的首份完整 `report`。
+再次读到同一快照时，脚本先核对报告内容，再用 `report_ref` 指向同一文件中完整报告的行号，第一行编号为 1。
+如果同一编号返回不同内容，脚本保留两份原文并报告验收失败。
+
+例如 Memory 进入负载阶段时仍读到空闲阶段的快照，日志保留当前阶段及原文位置。
+
+```json
+{"phase":"load","response":{"ok":true,"command":"report","data":{"snapshot_id":3},"report_ref":42}}
+```
+
+用 `sed -n '42p' queries.jsonl` 可查看该次报告的完整内容。Pi 的 `cli-queries.jsonl` 直接记录响应，
+`report_ref` 位于顶层。daemon 标准输出的逐窗报告和 `check_ipc.py` 的压测记录格式不变。
 
 ### 标准输出迁移
 
@@ -146,7 +183,11 @@ daemon 标准输出统一为逐行 JSON，每行形如 `{"type":"daemon_report",
 `data` 与该批次的 Socket `report` 数据一致，最后一行带 `data.final=true`。
 最后一行还包含同批的 `data.io_health`，可用 `jq -c 'select(.data.final) | .data.io_health'`
 核对退出时的 I/O 累计计数及探针健康。平时通过 `status.data.io` 查询这一组计数。
-同一个模块窗口可能被后续 Memory tick 再次携带，按窗口边界去重可恢复模块窗口序列。
+每个完整公共窗口只输出一次。采样、告警确认和全局发布可以发生在不同时间。
+补算时读取 stdout 可见逐窗结果，Socket 只提供最近一次发布的快照。
+若 Syscall、Lock 或 I/O 在停机截止时刻 T 完成，尾窗的排他右端点为 T + 1 ns。
+T 恰好是整窗边界时，先输出截至 T 的完整窗口，再输出 `[T, T + 1 ns)` 的最终尾窗，
+只有后者带 `final=true`，两份报告的 `completed_windows` 相同。
 原始事件专项与 daemon 共用探针和 RingBuffer 接收。daemon 运行日志走标准错误。
 
 ## Memory 查询与规则
@@ -170,7 +211,7 @@ Memory 的开启方式见 [README](../README.md#启动与查询)，参数和默�
 | 状态 | 含义 |
 | --- | --- |
 | `disabled` | 公共配置关闭 Memory |
-| `waiting_for_sample` | 等待第一个样本，或至少一条计数器已有首读但尚无差值 |
+| `waiting_for_sample` | 本窗未采样，或至少一条计数器已有首读但尚无差值 |
 | `ok` | 当前可用率和两个计数器的差值均可用 |
 | `unavailable` | 至少一项系统证据缺失、无效、读取失败或发生计数回退 |
 
@@ -254,7 +295,7 @@ sudo python3 -B scripts/check_daemon.py --build build --suite all
 分段协议及 Socket 清理。`all` 运行一套综合功能回归，包括 Socket、模块配置、
 CPU 压力和原始探针、I/O、Lock、Memory 与开关模式。需要 BPF、BTF、临时 loop 权限和
 `stress-ng`、`fio`、`losetup`、`bpftool`。结果默认保存在 `/tmp/kylinrca-daemon-validation/run-*/results.json`，
-同目录保存环境、配置、查询原文和分场景日志。
+同目录保存环境、配置、[验收查询日志](#验收查询日志)和分场景日志。
 
 ```bash
 sudo python3 -B scripts/check_daemon.py --build build --suite cpu

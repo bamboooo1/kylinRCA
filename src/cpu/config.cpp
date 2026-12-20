@@ -14,7 +14,10 @@ CpuConfig CpuConfig::parse(std::istream& input)
     CpuConfig config;
     for (const auto& field : module_config::read(input)) {
         const auto& key = field.key;
-        if (key == "high_usage_threshold_percent")
+
+        if (key == "sample_interval_ms")
+            config.sample_interval_ms = module_config::integer(field, 1, 60000);
+        else if (key == "high_usage_threshold_percent")
             config.analyzer.high_usage_threshold_percent = module_config::percent(field);
         else if (key == "recovery_threshold_percent")
             config.analyzer.recovery_threshold_percent = module_config::percent(field);
@@ -28,7 +31,11 @@ CpuConfig CpuConfig::parse(std::istream& input)
         else
             module_config::fail(field.line, "unknown CPU key: " + key);
     }
-    if (config.analyzer.recovery_threshold_percent >= config.analyzer.high_usage_threshold_percent)
-        throw std::runtime_error("recovery_threshold_percent must be lower than high_usage_threshold_percent");
+
+    if (config.analyzer.recovery_threshold_percent >=
+        config.analyzer.high_usage_threshold_percent)
+        throw std::runtime_error(
+            "recovery_threshold_percent must be lower than high_usage_threshold_percent");
+
     return config;
 }

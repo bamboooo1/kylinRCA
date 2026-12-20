@@ -52,13 +52,14 @@ def check_top(data, status):
                 # CPU 缺少使用率读数时撤下热点，I/O 缺少探针健康读数时仍有窗口。
                 sampling = status["sampling"][name]
                 ready = sampling == "ok" or (name == "io" and sampling == "unavailable")
+                if name == "cpu" and sampling == "unavailable":
+                    ready = status["cpu_scheduling_evidence_valid"] is not None
             require((top is not None) == ready, f"{name} 热点与本窗采样状态不符")
         if top is None:
             continue
         start, end = top["window_start_ns"], top["window_end_ns"]
-        # Memory 的第一份样本只有基线，允许起止时间相等。
-        require(type(start) is int and type(end) is int and 0 <= start <= end <= data["updated_ns"]
-                and (start < end or name == "memory"),
+        # 即使首份 Memory 读数只有基线，热点也标注完整公共窗口。
+        require(type(start) is int and type(end) is int and 0 <= start < end == data["updated_ns"],
                 f"{name} 窗口边界错误")
         require(isinstance(top["items"], list) and len(top["items"]) <= data["limit"],
                 f"{name} 热点列表无效或超过上限")

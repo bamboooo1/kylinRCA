@@ -14,12 +14,22 @@ CPU_ERRORS = ("bad_runqueue_timestamp", "bad_oncpu_timestamp", "ringbuf_drop",
               "wakeup_update_fail", "oncpu_update_fail", "requeue_update_fail")
 
 
+def check_cpu_window(cpu):
+    """核对实采报告里的 CPU 差分与公共窗有正时长的交集，仅在边界相接时拒绝验收。"""
+    start, end = cpu["window_start_ns"], cpu["window_end_ns"]
+    first, last = cpu["sample_start_ns"], cpu["sample_end_ns"]
+    require(max(start, first) < min(end, last),
+            f"CPU 差分 ({first}, {last}] 与公共窗口 [{start}, {end}) 无重叠")
+
+
 def validate_cpu_queries(replies, workers, started_ns, stopped_ns, oversubscribed):
     """用负载时段的 status 检查采样健康，并以同批报告核对归因、runtime 和恢复。"""
     batches = {}
     for row in replies:
         response = row["response"]
         data = response["data"]
+        if response["command"] == "report" and data["cpu"] is not None:
+            check_cpu_window(data["cpu"])
         batches.setdefault(data["snapshot_id"], {})[response["command"]] = data
     ordered = [row for _, row in sorted(batches.items())]
     statuses = [row["status"] for row in ordered if "status" in row]
@@ -38,8 +48,11 @@ def validate_cpu_queries(replies, workers, started_ns, stopped_ns, oversubscribe
     samples = [row for row in ordered if row.keys() >= {"status", "top", "report"}
                and row["top"]["cpu"] and row["report"]["cpu"]]
     require(len(samples) >= 9, "too few complete CPU snapshots")
-    idle = [row for row in samples if row["report"]["cpu"]["window_end_ns"] <= started_ns]
-    recovered = [row for row in samples if row["report"]["cpu"]["window_start_ns"] >= stopped_ns]
+    # 公共窗口和实际差分都要完全落在空闲或恢复阶段，避免跨越负载的读数被当作恢复。
+    idle = [row for row in samples if row["report"]["cpu"]["window_end_ns"] <= started_ns
+            and row["report"]["cpu"]["sample_end_ns"] <= started_ns]
+    recovered = [row for row in samples if row["report"]["cpu"]["window_start_ns"] >= stopped_ns
+                 and row["report"]["cpu"]["sample_start_ns"] >= stopped_ns]
     require(len(idle) >= 3 and len(recovered) >= 3, "missing CPU idle/recovery windows")
     # 恢复时也要有有效调度证据，否则告警消失可能只是采样中断。
     require(all(row["status"]["sampling"]["cpu"] == "ok"

@@ -9,23 +9,36 @@
 #include "memory/analyzer.h"
 #include "syscall/analyzer.h"
 
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 
+// 仅统计 worker 暂存的跨窗完成事件。所有未来窗口共用上限，与入口队列分开计数。
+struct PendingEvents {
+    static constexpr std::size_t capacity = 65'536;
+    std::size_t depth = 0;
+    std::size_t peak = 0;
+    uint64_t capacity_drops = 0;
+};
+
 struct AnalysisProgress {
     uint64_t snapshot_id = 0;
     uint64_t started_ns = 0; //本次运行从什么时候开始。
     uint64_t window_start_ns = 0; //当前窗口从什么时候开始
-    uint64_t updated_ns = 0; // 最近一次发布所用的 tick 时间，可来自公共窗口或独立 Memory 样本。
-    uint64_t window_end_ns = 0; // 最近一次公共窗口的结束时间；Memory 单独发布时保持原值。
+    uint64_t window_end_ns = 0; // 最近一次公共窗口或尾窗的结束时间。
     uint64_t completed_windows = 0; // 已经完成的窗口数量。
     uint64_t syscall_events = 0; // 已经处理的 syscall_event 数量。
+    uint64_t late_syscalls = 0; // 已关闭窗口的迟到调用只纳入累计统计。
     uint64_t cpu_events = 0;
     uint64_t lock_events = 0;
     uint64_t io_events = 0;
+    PendingEvents pending;
+    uint32_t cpu_interval_ms = 0;
+    bool complete = false;
     bool final = false;
+    std::vector<Diagnosis> window_diagnoses;
 };
 
 /*快照*/
@@ -51,12 +64,12 @@ private:
 };
 
 // 分析线程读取各模块结果，生成同批查询字符串和最终 I/O 状态；不采集、不持仓库锁。
-// 各模块保留自己的窗口边界；禁用模块和没有报告的窗口明确返回 null。
+// 各模块共用公共边界，真实采样时间单列；禁用模块和没有报告的窗口明确返回 null。
 DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const AnalysisProgress& progress,
                                   const SyscallAnalyzer& syscall_totals,
                                   const SyscallAnalyzer& syscall_window,
-                                  const CpuUsageObservation& cpu_window,
+                                  const CpuWindow& cpu_window,
                                   const CpuAnalyzer& cpu_analysis,
                                   const LockAnalyzer& lock_analysis,
                                   const IoSnapshot& io_state,

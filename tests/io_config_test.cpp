@@ -18,7 +18,7 @@ int main() {
         std::istringstream empty("");
         const auto defaults = IoConfig::parse(empty);
         require(defaults.device.empty() && defaults.analyzer.latency_threshold_ns == 10000000 &&
-                defaults.analyzer.min_samples == 10 && defaults.analyzer.window_ns == 1000000000);
+                defaults.analyzer.min_samples == 10);
         std::istringstream text(" # 模块配置\r\n latency_threshold_us = 100\r\nmin_samples=20\ndevice=7:12");
         const auto config = IoConfig::parse(text);
         require(config.device == "7:12" && config.analyzer.latency_threshold_ns == 100000 &&

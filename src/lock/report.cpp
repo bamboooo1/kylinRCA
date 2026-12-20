@@ -31,7 +31,7 @@ std::vector<DiagnosisField> lock_fields(const LockStats& stats)
 
 } // 命名空间结束
 
-void write_lock_stats(std::ostream& out, const LockAnalyzer& analyzer)
+void write_lock_stats(std::ostream& out, const LockAnalyzer& analyzer, uint64_t window_ns)
 {
     const auto& config = analyzer.config();
     out << "{\"wait_metric\":\"completed_futex_wait_ns\""
@@ -40,7 +40,7 @@ void write_lock_stats(std::ostream& out, const LockAnalyzer& analyzer)
         << ",\"received_events\":" << analyzer.received_events()
         << ",\"rejected_events\":" << analyzer.rejected_events()
         << ",\"late_events\":" << analyzer.late_events()
-        << ",\"thresholds\":{\"window_ns\":" << config.window_ns
+        << ",\"thresholds\":{\"window_ns\":" << window_ns
         << ",\"minimum_wait_ns\":" << config.minimum_wait_ns
         << ",\"average_wait_threshold_ns\":" << config.average_wait_threshold_ns
         << ",\"max_wait_threshold_ns\":" << config.max_wait_threshold_ns

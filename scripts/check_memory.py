@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 
-from validation_common import (check_report_pair, parse_markdown_report, read_daemon_reports,
-                               require, save, start_daemon, stop_monitor)
+from validation_common import (MODULES, QueryLog, check_report_pair, parse_markdown_report, read_daemon_reports,
+                               require, save, start_daemon, stop_monitor, write_case_config)
 
 
 MIB = 1024 * 1024
@@ -79,10 +79,8 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
         trigger = round((baseline_kib - 5 * load_kib / 8) / total_kib * 100, 9)
         recovery = round((baseline_kib - 3 * load_kib / 8) / total_kib * 100, 9)
         common = output / "daemon.conf"
-        modules = dict.fromkeys(("syscall", "cpu", "lock", "io"), args.with_probes)
-        modules["memory"] = True
-        switches = "".join(f"enable_{name}={str(enabled).lower()}\n" for name, enabled in modules.items())
-        common.write_text(f"socket_path={socket_path}\nwindow_ms=1000\n" + switches)
+        modules = write_case_config(common, MODULES if args.with_probes else ("memory",),
+                                    socket_path=socket_path, window_ms=1000)
         rules = output / "memory.conf"
         rules.write_text(f"sample_interval_ms=250\navailable_trigger_percent={trigger:.9f}\n"
                          f"available_recovery_percent={recovery:.9f}\noom_available_percent=0\n")
@@ -105,6 +103,8 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
             return [row for row in frame["report"]["diagnoses"] if row["type"].startswith("MEMORY_")]
 
         with (output / "queries.jsonl").open("w", buffering=1) as queries:
+            query_log = QueryLog(queries)
+
             def wait_for_phase(name, matches, sample_after_ns=0):
                 """等待同批响应满足阶段条件，超时时记录状态与有效样本范围供定位。"""
                 nonlocal query_count
@@ -117,7 +117,7 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
                         response = json.loads(subprocess.check_output([*cli, command], text=True, timeout=4))
                         require(response["ok"] and response["command"] == command, "CLI 响应错误")
                         frame[command] = response["data"]
-                        queries.write(json.dumps({"phase": name, "response": response}) + "\n")
+                        query_log.write(response, phase=name)
                         query_count += 1
                     status = frame["status"]
                     require(status["modules"] == modules, "daemon 模块状态与测试配置不符")
@@ -131,6 +131,12 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
                             available_by_sample_ns[sample["end_ns"]] = sample["mem_available_percent"]
                     # 只用同一份快照核对状态、热点与报告，避免恰好跨过一个采样点。
                     if len({reply["snapshot_id"] for reply in frame.values()}) == 1 and matches(frame):
+                        summary = frame["report"]["memory"]
+                        require(status["snapshot_id"] == status["completed_windows"] and
+                                summary["sample_end_ns"] == sample["end_ns"] and
+                                summary["window_end_ns"] == status["updated_ns"] and
+                                summary["window_end_ns"] - summary["window_start_ns"] == 1_000_000_000,
+                                "独立采样额外发布或 Memory 与公共快照不一致")
                         markdown = subprocess.check_output([*cli, "report", "--format", "markdown"],
                                                            text=True, timeout=4)
                         query_count += 1
@@ -210,6 +216,13 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
         reports = read_daemon_reports(output / "daemon.json")
         require(reports and reports[-1]["final"] and not any(row["final"] for row in reports[:-1]),
                 "未取得唯一的最终统一报告")
+        complete = [row for row in reports if row["window_complete"]]
+        require(any(row["memory"] and row["memory"]["sample_count"] > 1 for row in complete),
+                "没有观察到同窗多次 Memory 采样")
+        for number, row in enumerate(complete, 1):
+            require(row["snapshot_id"] == row["completed_windows"] == number and
+                    row["window_start_ns"] == complete[0]["window_start_ns"] + (number - 1) * 1_000_000_000,
+                    "公共窗口漂移、重复发布或缺失")
         result["reports"] = len(reports)
         result["passed"] = True
     except BaseException as error:

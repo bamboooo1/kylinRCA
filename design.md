@@ -31,6 +31,7 @@ flowchart LR
 | `src/kylinrcad.cpp` | 解析配置，调用模块 Collector 和 `BpfProbe`，驱动轮询、定时采样及退出。 |
 | `src/bpf_probe.cpp`、`src/ring_buffer_consumer.cpp` | 管理 BPF 对象与挂载连接。消费者接收多个探针的 RingBuffer，将记录交给队列校验与复制。 |
 | `src/event_queue.cpp`、`include/event_queue.h` | 保存内核记录的值副本及定时消息。版本、类型或精确长度不符时拒收；关闭后 worker 可以继续取完已有消息。 |
+| `include/analysis_window.h` | 用同一单调时钟起点和固定周期计算截止时间、已过周期数及下一期限。 |
 | `src/daemon_analysis.cpp` | 单个 worker 独占 Analyzer，按事件类型分发，根据 tick 结算窗口并发布快照。 |
 | `src/<模块>/collector.cpp`、`config.cpp`、`analyzer.cpp`、`report.cpp` | 分别负责读数或探针配置、规则解析、聚合与状态判断、统计及诊断转换。头文件在 `include/<模块>/`。 |
 | `src/daemon_snapshot.cpp`、`src/diagnosis_reporter.cpp` | 前者组装状态、热点及报告，后者把同一组 `Diagnosis` 渲染为 JSON 或 Markdown。 |
@@ -41,7 +42,8 @@ flowchart LR
 
 服务模式下标准错误进入独立的 journald 命名空间。标准输出由 systemd 以追加方式打开，
 分析线程发布快照后、写整行前调用 prepare_diagnoses，必要时归档并用 dup2 切换标准输出。
-轮转与日志保留预算独立。写入失败会关闭队列并通知主线程停止采集，进程报错退出，此时快照可能已发布。
+轮转与日志保留预算独立。服务文件和直接重定向的标准输出都检查每次刷新结果。
+写入失败会关闭队列并通知主线程停止采集，进程报错退出，此时快照可能已发布。
 
 1. 主线程读取公共配置和显式指定的模块规则。模块开关决定启用路径，至少开启一个模块。
    完整构建生成四种内核探针并支持用户态 Memory。Core-only 默认生成 Syscall 和 CPU 探针，
@@ -50,29 +52,51 @@ flowchart LR
    在挂载前写入自过滤、命名空间或设备配置，并登记事件缓冲区。Syscall 和 Lock 先挂退出一侧，
    以便请求开始被观察时已经可以取得完成记录。
 3. CPU 采样器建立基线，程序启动 worker 和 Socket 接待线程，输出 Ready。
-   此后主线程轮询 RingBuffer，根据公共 `window_ms` 取得 CPU 使用率及 I/O 探针健康，
-   以 `AnalysisTick` 通知 worker。Memory 通过自己的 `sample_interval_ms` 读数，
-   单独到期时只更新 Memory 与快照更新时间。两种期限同时到期可共用一条消息。
-4. 公共 tick 推进各模块窗口。CPU 使用实际采样时间，Lock 采用左闭右开区间，I/O 把恰好等于结束边界的
-   完成事件纳入当前窗。对应下一个窗口的事件暂存到该窗打开。Syscall 按两次公共 tick
-   之间被 worker 消费的完成事件聚合。tick 跨过多窗时，Lock 和 I/O 逐窗结算发布。
+   主线程在公共窗口、CPU 采样、Memory 采样的最近期限醒来，轮询最多等待 100ms。
+   同时到期时先采样和读取 I/O 健康，再排空已可读事件，把 `AnalysisTick` 排在事件之后。
+   单独到期的采样只更新分析器。CPU 做差前也会排空事件以关联调度证据。
+4. worker 独占公共分析窗口，起点为 `started_ns`，长度为 `window_ms`。按固定边界逐窗
+   调用模块结算，更新 `completed_windows` 并发布同批结果。采集端只安排唤醒，无权封窗。
+   例如 5 秒一窗，首次在第 16 秒醒来，先后发布 [0,5)、[5,10)、[10,15) 三窗，剩余部分继续积累。
 5. `SnapshotStore` 只在交换或读取快照指针时持锁。接待线程取得共享指针后在锁外渲染或发送，
    正在进行的查询可以持有旧批次。三个命令各有用途。
 
 | 查询 | 输出 |
 | --- | --- |
 | `status` | 模块开关、采样有效性、已消费事件与窗口计数，以及 I/O 和 Memory 健康信息。 |
-| `top` | 最近可用窗口内按模块排名的热点，每组最多 10 项。 |
-| `report` | 模块统计和五模块当前告警的唯一列表 `data.diagnoses`。 |
+| `top` | 本公共窗口内按模块排名的热点，每组最多 10 项。 |
+| `report` | 模块统计、当前告警 `data.diagnoses` 和采样异常记录 `data.window_diagnoses`。 |
 
 `Diagnosis` 包含类型、责任对象、证据窗口、置信度与证据。时间戳使用单调时钟纳秒。
 JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `snapshot_id` 相同。
 告警确认恢复后从列表撤下。CPU 和 Memory 的证据缺失也可能使当前告警撤下，可配合
 `status` 区分恢复、尚无样本和数据不可用。无效 runtime 有单独的有效性字段。
 
-收到 SIGINT 或 SIGTERM 后，主线程先停止 Socket 接待，解除探针挂载，排空 RingBuffer，
-读取最终 I/O 健康计数，发送 final tick，再关闭队列等待 worker。最终报告结算 Lock/I/O 尾窗，
-保留 I/O 整窗确认口径；final tick 不增加公共窗口计数，也不产生新 Syscall 诊断。
+### 事件和样本怎样归窗
+
+- Syscall、Lock、I/O 按完成时间进入左闭右开区间 `[start_ns, end_ns)`。Syscall 的事件头记录
+  进入时间，因此要加 `duration_ns`。另两种事件头已记录完成时间。跨边界操作的完整耗时只算一次。
+  提前到达的记录按窗口编号暂存。迟到记录不回写已发布快照，Syscall 继续计入累计表，
+  Lock 和 I/O 保留迟到计数。I/O 只保留最近一次结算结果，补算时每窗都经过正常告警与恢复规则。
+- worker 的跨窗暂存区把所有窗口的 Syscall、Lock、I/O 完成事件合计限制在 65,536 条。
+  满载时丢弃新到的跨窗事件并累计计数，当前窗事件和 tick 仍正常处理。阻塞 worker 会让排在后面的
+  tick 无法释放暂存空间。暂存区随窗口推进释放对应记录，独立于 EventQueue 和模块内部的容量统计。
+- 采样点恰逢窗口结束时先处理该读数。对一次普通唤醒，按到期期限判断样本是否属于刚结束的窗口。
+  读数时间可能稍晚于计划边界。CPU 差分与目标窗口必须有正时长的重叠。例如首窗在 200ms
+  结束，CPU 基线在 200ms 或之后才建立，首窗的 CPU 结果为空，差分和告警在下一窗处理一次。
+  若主线程漏过多个公共窗口，最新读数只进入唤醒时的开放窗口，
+  恰在边界时进入最后一窗。缺失的采样不补做，差分不拆分也不重复。下次期限从原起点计算。
+- CPU、Memory 的连续次数按实际采样更新。未到期的空窗和停机尾窗保留活动告警及原始证据时间，
+  不复用旧热点和样本，不新增触发记录，也不累计恢复次数。读数无效时撤下证据中断的告警。
+  `window_diagnoses` 对每种本窗确认的采样异常保留一份证据，优先较高置信度，同级保留首次。
+  告警仍有效时也出现在 `diagnoses`，两张列表不能相加作为异常次数。
+- 收到 SIGINT 或 SIGTERM 后，主线程停止 Socket 接待，解除挂载并排空 RingBuffer，
+  读取最终 I/O 健康计数，发送 final tick，关闭队列并等待 worker。先补齐所有到期的整窗，
+  再结算剩余尾窗。尾窗不增加完整窗口数，不触发新的 Syscall 诊断或推进 I/O 恢复，
+  有锁数据时保留 Lock 的短时竞争判断。若最后一条已接收的完成事件恰与停机截止点同刻，
+  尾窗右端取截止点加 1 ns，确保左闭右开区间覆盖它。此时即使在整窗边界退出，也会在整窗后
+  追加一个 1 ns 的尾窗。若边界上没有事件，最后一个到期整窗可直接作为最终报告。只有末行标为
+  `final` 并附带最终 I/O 健康计数。
 
 ## CPU
 
@@ -80,6 +104,10 @@ JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `
   runtime Map。`CpuUsageSampler` 读 `/proc/stat` 的系统累计 tick 和 `/proc/<pid>/task/<tid>/stat`
   的线程累计 tick。系统使用率是忙碌 tick 增量除以总 tick 增量，`idle+iowait` 计为空闲。
   线程使用率是运行 tick 增量除以 `CLK_TCK` 和该线程两次读取的时间间隔，进程使用率是各线程的和。
+- **公共窗口。** 采样间隔省略时跟随 `window_ms`。`CpuWindow` 按系统总 tick 增量加权，
+  回放缺少计数时按真实时长加权。线程按自身读取间隔加权，TID 复用时重新累计。
+  runtime 时长、观测区间和不确定度分别求和。等待平均值按事件数计算，最大延迟保留对应受害线程。
+  单次规则按真实差分确认，告警的责任线程和触发读数不会被窗口平均值替换。
 - **调度与 runtime。** runtime 根据两次同生命周期的 BPF 累计读数做差，读取前后时刻用于计算不确定度。
   当前线程正在运行的尾部会补到读取时刻。TID 复用、计数回退、缺失读数或超出有效时间范围会置为无效。
   相邻快照中选定的丢失、写入和时间错误计数总量一致，调度证据才可用。CPU 事件按时间落入
@@ -98,6 +126,10 @@ JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `
   `/proc/vmstat` 的 `pgscan_direct` 和 `oom_kill`，并读取各 PID 的 `VmRSS`。可用率用两项 KiB
   读数相除，回收速率用直接扫描页数差值除以真实采样间隔。OOM kill 以次数差值表示。
   RSS 可含共享页，仅用于热点，进程级读数失败不影响系统告警。
+- **公共窗口。** 保留最低可用率及其时刻，累计有效的 OOM kill 和回收增量。
+  回收速率为有效增量之和除以相应实测时长之和。没有有效区间时差值为 `null`。
+  RSS 用本窗最后一次真实扫描。OOM kill 在采样时立即确认，外部在封窗后看到证据，
+  正常运行时可能多等近一个公共窗口。需要低延迟时应缩短 `window_ms`。
 - **有效性与规则。** `MemoryAnalyzer` 只对相邻有效累计读数做差。缺失时丢弃基线，回退时把本窗标为
   无效并重建基线。可用率低触发内存压力，直接扫描速率高触发回收压力。
   OOM kill 新增时立即告警，极低可用率和高回收速率同时出现也会发出 OOM 风险。恢复要求达到各自
@@ -157,5 +189,7 @@ JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `
 - `check_daemon.py` 驱动统一实采和分场景验收。CPU 压力用正式 status 检查负载及首个停载窗口的健康，
   原始专项可另行读取逐项探针计数。重复次数与现行命令见 [验收说明](docs/daemon_socket.md#提交前完整验证)。
   目标机部署见 [树莓派部署](docs/pi_capability.md#当前部署与验收)。
+- `scripts/validation_common.py` 的 `QueryLog` 在验收端按快照编号复用完整报告。
+  重复查询仍会校验响应，日志通过行号引用原文，减少测试写入对可用内存的影响。
 
 Pi 轻量场景由 `scripts/pi_scenarios.py` 编排正式 daemon、实际负载与 CLI，各 `scenarios/*.sh` 入口只转发参数。组合 `pi-core` 与 CPU、Syscall 单项共用进程管理和采集断言，Memory 复用自己的阶段验证。实采证据格式见 [Pi 验收说明](docs/pi_capability.md#w5-issue-54五类轻量验收)。

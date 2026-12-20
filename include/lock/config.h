@@ -8,7 +8,6 @@
 
 // worker 和独立分析工具把这些规则传给 LockAnalyzer。daemon 使用公共 window_ms 设置窗口长度。
 struct LockAnalyzerConfig {
-    uint64_t window_ns = 1'000'000'000;
     uint64_t minimum_wait_ns = 1'000'000;
     uint64_t average_wait_threshold_ns = 10'000'000;
     uint64_t max_wait_threshold_ns = 50'000'000;

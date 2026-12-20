@@ -26,7 +26,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
     -> RingBuffer：kylinrca_lock_event
     -> lock_probe_test.cpp：事件格式检查和原始输出
     -> LockAnalyzer::process()：校验、归窗、按 PID + lock_addr 聚合
-    -> advance_window()：选择主要对象、触发或恢复诊断
+    -> finish_window(end_ns, complete)：选择主要对象、触发或恢复诊断
     -> write_lock_stats() 和 append_lock_diagnoses()：逐行 JSON
 ```
 
@@ -47,7 +47,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
 
 | 配置 | 默认值 | 用途 |
 | --- | --- | --- |
-| `window_ns` | 1 s | 窗口长度 |
+| `window_ns` | 1 s | 由公共 `window_ms` 转换得到，仅用于报告展示 |
 | `minimum_wait_ns` | 1 ms | 成功调用达到此值才计入等待指标 |
 | `minimum_waiting_threads` | 2 | 同一窗口、同一对象的不同等待 TID 数 |
 | `average_wait_threshold_ns` | 10 ms | 平均等待门槛 |
@@ -81,8 +81,8 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
 
 ## 窗口与恢复
 
-- 调用方应以 `CLOCK_MONOTONIC` 定期调用 `advance_window()`，即使本轮没有事件。
-  采集入口每次 poll 后都会推进窗口。
+- worker 用 `AnalysisWindow` 从采集开始时间推进公共窗口。先分发事件，再逐窗调用
+  `finish_window(end_ns, true)`，即使本轮没有事件。独立采集工具复用同一 worker 回放。
 - 窗口为左闭右开区间；正好位于边界的事件归入新窗口。跨窗口等待的完整耗时
   归入结束窗口，不按占用比例拆分，因此 `total_wait_ns` 也不是窗口内的阻塞占比。
 - 同一未结算窗口内允许事件乱序。已经结算窗口的迟到事件不回写，计入
@@ -90,7 +90,7 @@ lock.bpf.c：futex WAIT / WAIT_BITSET 结束
 - 恢复观察期间保留 `LOCK_CONTENTION`，条目中的 `evidence.recovery_windows` 大于 0。
   条目的 `window.start_ns` 和 `window.end_ns` 仍指向最近一次符合异常条件的窗口。
 - 连续两个正常完整窗口后，旧诊断及其对象清空；新异常会取消恢复计数。
-- `flush()` 用于退出阶段的最终结算；再次开始采集前应 `reset()` 或重新构造分析器。
+- `finish_window(end_ns, false)` 用于退出阶段的尾窗结算；再次开始采集前应 `reset(started_ns)` 或重新构造分析器。
 
 ## 构建与无特权测试
 

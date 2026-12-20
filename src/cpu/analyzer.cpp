@@ -392,6 +392,8 @@ void CpuAnalyzer::update_runqueue_evidence()
                 stat.max_runqueue_delay_ns);
     }
 
+    diagnosis_.runqueue_count = total_count;
+    diagnosis_.total_runqueue_delay_ns = total_delay_ns;
     if (total_count == 0) {
         diagnosis_.average_runqueue_delay_ns = 0;
     } else {
@@ -545,4 +547,43 @@ const char* cpu_diagnosis_state_name(CpuDiagnosisState state)
     }
 
     return "UNKNOWN";
+}
+
+void CpuWindow::add(const CpuUsageObservation& sample, const CpuDiagnosis& result)
+{
+    if (!samples)
+        sample_start_ns = sample.window_start_ns;
+    ++samples;
+    sample_end_ns = sample.timestamp_ns;
+    const auto elapsed = sample_end_ns - sample.window_start_ns;
+    duration_ns += elapsed;
+    // 实采用 /proc/stat 总计数。只有不带原始计数的回放输入才用真实时长。
+    const auto ticks = sample.system_ticks ? sample.system_ticks : elapsed;
+    weight += ticks;
+    system_usage_percent += (sample.system_usage_percent - system_usage_percent) * ticks / weight;
+    scheduling_evidence_valid &= sample.scheduling_evidence_valid;
+    waits.runqueue_count += result.runqueue_count;
+    waits.total_runqueue_delay_ns += result.total_runqueue_delay_ns;
+    if (result.max_runqueue_delay_ns > waits.max_runqueue_delay_ns) {
+        waits.max_runqueue_delay_ns = result.max_runqueue_delay_ns;
+        waits.pid = result.victim_pid;
+        waits.tid = result.victim_tid;
+    }
+    for (const auto& process : sample.processes) {
+        for (const auto& thread : process.threads) {
+            auto& total = threads[{process.pid, thread.tid}];
+            const auto dt = thread.interval_ns ? thread.interval_ns : elapsed;
+            if (!total.interval_ns || total.starttime_ticks != thread.starttime_ticks) {
+                total = thread;
+                total.interval_ns = dt;
+                continue;
+            }
+            total.interval_ns += dt;
+            total.usage_percent += (thread.usage_percent - total.usage_percent) * dt / total.interval_ns;
+            total.runtime_valid &= thread.runtime_valid;
+            total.runtime_ns += thread.runtime_ns;
+            total.runtime_window_ns += thread.runtime_window_ns;
+            total.runtime_uncertainty_ns += thread.runtime_uncertainty_ns;
+        }
+    }
 }
