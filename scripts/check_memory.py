@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 
-from validation_common import (QueryLog, check_report_pair, parse_markdown_report, read_daemon_reports,
-                               require, save, start_daemon, stop_monitor)
+from validation_common import (MODULES, QueryLog, check_report_pair, parse_markdown_report, read_daemon_reports,
+                               require, save, start_daemon, stop_monitor, write_case_config)
 
 
 MIB = 1024 * 1024
@@ -79,10 +79,8 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
         trigger = round((baseline_kib - 5 * load_kib / 8) / total_kib * 100, 9)
         recovery = round((baseline_kib - 3 * load_kib / 8) / total_kib * 100, 9)
         common = output / "daemon.conf"
-        modules = dict.fromkeys(("syscall", "cpu", "lock", "io"), args.with_probes)
-        modules["memory"] = True
-        switches = "".join(f"enable_{name}={str(enabled).lower()}\n" for name, enabled in modules.items())
-        common.write_text(f"socket_path={socket_path}\nwindow_ms=1000\n" + switches)
+        modules = write_case_config(common, MODULES if args.with_probes else ("memory",),
+                                    socket_path=socket_path, window_ms=1000)
         rules = output / "memory.conf"
         rules.write_text(f"sample_interval_ms=250\navailable_trigger_percent={trigger:.9f}\n"
                          f"available_recovery_percent={recovery:.9f}\noom_available_percent=0\n")

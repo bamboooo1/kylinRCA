@@ -22,12 +22,18 @@ CLIENT = sys.argv.pop(1)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_daemon import SYSCALL_FAILURE_WORKLOAD, check_protocol
 from validation_common import (QueryLog, QueryRecorder, check_report_pair, parse_markdown_report,
-                               read_daemon_reports, start_daemon, stop_monitor)
+                               read_daemon_reports, start_daemon, stop_monitor, write_case_config)
 
 
 def run_client(*args, stdout=subprocess.PIPE):
     """运行客户端，默认捕获输出，也可指定写入失败的目标。保留错误信息和退出码供断言。"""
     return subprocess.run([CLIENT, *args], text=True, stdout=stdout, stderr=subprocess.PIPE, timeout=5)
+
+
+def replay_reports(phase):
+    """让正式 worker 处理固定消息序列，逐行读取中间报告和尾窗，保留异常用例的丢弃证据。"""
+    stream = subprocess.check_output([FIXTURE, "--report-stream", phase], text=True, timeout=5)
+    return [json.loads(line)["data"] for line in stream.splitlines()]
 
 
 class DaemonQueryTest(unittest.TestCase):
@@ -181,6 +187,9 @@ class DaemonQueryTest(unittest.TestCase):
                 self.publish(phase)
                 status = self.query("status")["data"]
                 self.assertEqual(status["completed_windows"], ticks)
+                self.assertEqual(status["pending_events"], self.query("report")["data"]["pending_events"])
+                self.assertEqual(status["pending_events"]["depth"], (3 - ticks) * 3)
+                self.assertEqual(status["pending_events"]["capacity_drops"], 0)
                 top = self.query("top")["data"]
                 end_ns = (window + 2) * 1_000_000_000
                 self.assertEqual([item["pid"] for item in top["syscall"]["items"]], [300 + window])
@@ -228,9 +237,7 @@ class DaemonQueryTest(unittest.TestCase):
     def test_delayed_tick_replays_only_real_evidence(self):
         """逐条检查 stdout 中所有补算结果，避免只验证最后一份快照。"""
         for phase in ("delayed", "exact_exit"):
-            result = subprocess.run([FIXTURE, "--report-stream", phase], text=True, capture_output=True, timeout=5)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            rows = [json.loads(line)["data"] for line in result.stdout.splitlines()]
+            rows = replay_reports(phase)
             self.assertEqual(len(rows), 4 if phase == "delayed" else 3)
             for number, row in enumerate(rows, 1):
                 self.assertEqual(row["snapshot_id"], number)
@@ -251,6 +258,35 @@ class DaemonQueryTest(unittest.TestCase):
         self.publish("delayed")
         self.assertEqual(self.query("status")["data"]["late_syscalls"], 1)
         self.assertEqual([item["pid"] for item in self.query("top")["data"]["syscall"]["items"]], [103])
+
+    def test_empty_window_retains_only_active_evidence(self):
+        """空窗和停机尾窗保留上次触发证据。读取失败撤下对应告警，正常恢复需要两次有效样本。"""
+        rows = replay_reports("gap_final")
+        active = rows[1]["diagnoses"]
+        self.assertEqual({d["type"] for d in active}, {"CPU_HIGH_USAGE", "MEMORY_PRESSURE"})
+        self.assertEqual([r["final"] for r in rows], [False, False, False, True])
+        for row in rows[2:]:
+            self.assertEqual(row["diagnoses"], active)
+            self.assertEqual(row["window_diagnoses"], [])
+            self.assertIsNone(row["cpu"])
+            self.assertIsNone(row["memory"])
+        self.publish("gap_final")
+        self.assertEqual(self.check_fixed_report()["diagnoses"], active)
+        status = self.query("status")["data"]
+        self.assertEqual(status["sampling"]["cpu"], "waiting_for_sample")
+        self.assertEqual(status["memory"]["state"], "waiting_for_sample")
+        self.assertIsNone(status["memory"]["sample"])
+        top = self.query("top")["data"]
+        self.assertIsNone(top["cpu"])
+        self.assertIsNone(top["memory"])
+
+        self.publish("gap_failure")
+        status = self.query("status")["data"]
+        self.assertEqual(status["sampling"]["cpu"], "unavailable")
+        self.assertEqual(status["memory"]["state"], "unavailable")
+        self.assertEqual(self.check_fixed_report()["diagnoses"], [])
+        recovered = replay_reports("gap_recovery")
+        self.assertEqual([r["diagnoses"] for r in recovered], [[], active, active, active, active, []])
 
     def test_memory_samples_wait_for_public_window(self):
         """独立采样不发布，封窗后保留真实读数时间和同窗热点。"""
@@ -794,6 +830,21 @@ def run_config_option(binary, args, success):
 
 
 class DaemonPipelineTest(unittest.TestCase):
+    def test_validation_configs_explicitly_select_modules(self):
+        """三模块和仅 I/O 场景都要显式关闭 Memory。用真实 daemon 确认全关配置在挂载前被拒绝。"""
+        with tempfile.TemporaryDirectory(prefix="krca-modules-") as name:
+            path = Path(name) / "daemon.conf"
+            for enabled in (("syscall", "cpu", "lock"), ("syscall", "lock"), ("io",), ("memory",), ()):
+                expected = {key: key in enabled for key in ("syscall", "cpu", "lock", "io", "memory")}
+                modules = write_case_config(path, enabled, socket_path=Path(name) / "daemon.sock", window_ms=500)
+                self.assertEqual(modules, expected)
+                flags = [line for line in path.read_text().splitlines() if line.startswith("enable_")]
+                self.assertCountEqual(flags, [f"enable_{key}={str(on).lower()}" for key, on in expected.items()])
+                if not enabled:
+                    result = subprocess.run([DAEMON, "--config", path], capture_output=True, text=True, timeout=3)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("Enable at least one", result.stderr)
+
     def test_query_log_keeps_phase_and_snapshot_boundaries(self):
         """即使跨过验收阶段，重复报告仍指向同文件首份原文。新快照和新日志独立记录。"""
         output = io.StringIO()
@@ -834,8 +885,7 @@ class DaemonPipelineTest(unittest.TestCase):
         for phase, baseline in (("cpu_late_start", 214_718_171), ("cpu_boundary_start", 200_000_000),
                                 ("cpu_partial_start", 199_999_999)):
             with self.subTest(phase=phase):
-                stream = subprocess.check_output([FIXTURE, "--report-stream", phase], text=True, timeout=5)
-                first, second = [json.loads(line)["data"] for line in stream.splitlines()]
+                first, second = replay_reports(phase)
                 self.assertEqual(first["window_end_ns"], 1_200_000_000)
                 self.assertEqual(second["window_start_ns"], first["window_end_ns"])
                 if baseline >= 200_000_000:
@@ -854,6 +904,53 @@ class DaemonPipelineTest(unittest.TestCase):
                 self.assertEqual(second["cpu"]["sample_end_ns"], 1_428_048_440)
                 self.assertEqual(sum(row["cpu"]["valid_duration_ns"] for row in (first, second) if row["cpu"]),
                                  428_048_440 - baseline)
+
+    def test_final_cutoff_includes_same_timestamp_once(self):
+        """整窗仍排除右端点，截止同刻的三类完成事件只进入唯一的最终尾窗。"""
+        for phase, cutoff, completed in (("cutoff_exact", 2_000_000_000, 1),
+                                          ("cutoff_tail", 1_500_000_000, 0)):
+            with self.subTest(phase=phase):
+                rows = replay_reports(phase)
+                self.assertEqual([r["final"] for r in rows], [False] * completed + [True])
+                if completed:
+                    first = rows[0]
+                    self.assertTrue(first["window_complete"])
+                    self.assertEqual(first["window_end_ns"], cutoff)
+                    self.assertEqual(first["syscall"]["processes"][0]["syscalls"][0]["count"], 1)
+                    self.assertEqual(first["lock"]["received_events"], 0)
+                    self.assertEqual(first["io"]["devices"], [])
+                tail = rows[-1]
+                self.assertFalse(tail["window_complete"])
+                self.assertEqual(tail["completed_windows"], completed)
+                self.assertEqual(tail["window_start_ns"], (completed + 1) * 10**9)
+                self.assertEqual(tail["window_end_ns"], cutoff + 1)
+                self.assertEqual(tail["pending_events"]["depth"], 0)
+                self.assertEqual(tail["syscall"]["processes"][0]["syscalls"][0]["count"], 2)
+                self.assertEqual(tail["lock"]["received_events"], 1)
+                self.assertEqual(tail["lock"]["processes"][0]["locks"][0]["wait_count"], 1)
+                self.assertEqual(tail["io"]["devices"][0]["sample_count"], 1)
+                self.assertEqual(tail["io_health"]["received"], 1)
+                self.assertIsNotNone(tail["io_health"]["probe"])
+
+    def test_pending_capacity_is_shared_and_reusable(self):
+        """跨窗总量有界，丢弃新到事件有记录，已暂存事件和本窗事件仍能完整结算。"""
+        first, second, final = replay_reports("pending_limit")
+        limit = first["pending_events"]["capacity"]
+        self.assertEqual([r["pending_events"]["depth"] for r in (first, second, final)],
+                         [limit, limit // 2 + 1, 0])
+        for row in (first, second, final):
+            self.assertEqual(row["pending_events"]["peak"], limit)
+            self.assertEqual(row["pending_events"]["capacity_drops"], 1)
+        self.assertEqual(first["syscall"]["processes"][0]["syscalls"][0]["count"], 1)
+        self.assertEqual(final["syscall"]["processes"][0]["syscalls"][0]["count"], limit + 1)
+        self.assertEqual(final["io_health"]["received"], 1)
+        self.assertEqual(final["io_health"]["capacity_drops"], 0)
+        self.assertTrue(final["final"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "daemon.json"
+            path.write_text(json.dumps({"type": "daemon_report", "data": final}) + "\n")
+            with self.assertRaisesRegex(ValueError, "跨窗暂存容量不足"):
+                read_daemon_reports(path)
 
     def test_io_syscall_workload_compiles(self):
         # 实采时交给另一个 Python 进程执行，单独编译才能在无特权回归中发现字符串内部的语法错误。

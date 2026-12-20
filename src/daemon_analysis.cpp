@@ -65,6 +65,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
 
     // 只有越过当前边界的事件才暂存。不同探针可以乱序送达，不能凭单条事件提前封窗。
     std::map<uint64_t, std::vector<Completion>> pending;
+    uint64_t latest_completion_ns = 0;
     const auto consume = [&](const Completion& event) {
         if (const auto* call = std::get_if<syscall_event>(&event)) {
             syscall_totals.process(*call);
@@ -82,11 +83,22 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
         }
     };
     const auto route = [&](const auto& event) {
-        const auto offset = window.elapsed(completed_at(event));
-        if (offset)
-            pending[progress.completed_windows + offset].emplace_back(event);
-        else
+        const auto completion = completed_at(event);
+        const auto offset = window.elapsed(completion);
+        if (!offset) {
             consume(event);
+        } else {
+            // 满载时只丢弃新到的跨窗事件，不能阻塞 worker 等待排在后面的 tick。
+            auto& stats = progress.pending;
+            if (stats.depth == stats.capacity) {
+                ++stats.capacity_drops;
+                return;
+            }
+            pending[progress.completed_windows + offset].emplace_back(event);
+            ++stats.depth;
+            stats.peak = std::max(stats.peak, stats.depth);
+        }
+        latest_completion_ns = std::max(latest_completion_ns, completion);
     };
 
     // 只记录这次真正触发的证据，排除跨窗滞回期间沿用的旧告警。每种类型保留一份，
@@ -181,16 +193,16 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
         // 写入完整报告并立即刷新输出缓冲区。
         reports << prefix << published->report_json << suffix << std::flush;
 
-        // 服务模式下写入失败时通知上层停止采集，避免静默丢失诊断报告。
-        if (prepare_report && !reports)
-            throw std::runtime_error("Cannot write diagnoses.ndjson");
+        // 直接重定向 stdout 也可能写满磁盘。两种模式都交给主线程停止采集并报告失败。
+        if (!reports)
+            throw std::runtime_error(prepare_report ? "Cannot write diagnoses.ndjson" : "Cannot write daemon reports");
 
         // 当前窗口发布完成，清理窗口级统计，为下一窗口做准备。
         syscall_window = {};
         cpu_window = {};
         progress.window_diagnoses.clear();
     };
-  
+
     while (auto message = queue.wait_pop()) {
         if (const auto* call = std::get_if<syscall_event>(&*message)) {
             route(*call);
@@ -211,6 +223,10 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                 syscall_totals.cleanup_exited_processes(60s);
                 next_syscall_cleanup = now + 60s;
             }
+            // 停机时探针已卸载且缓冲区已排空。若最后一次完成与截止点同刻，
+            // 尾窗右端向后移 1ns 才能按左闭右开规则收下它。整窗数量仍按原始时间计算。
+            const bool include_cutoff = tick.final && latest_completion_ns == tick.timestamp_ns;
+            const auto final_end = tick.timestamp_ns + (include_cutoff ? 1 : 0);
             // 补算期间不向更早的窗口填入最新的 I/O 健康计数或重复采样。
             const auto count = window.elapsed(tick.timestamp_ns);
             for (uint64_t i = 0; i < count; ++i) {
@@ -219,16 +235,18 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                 // 延迟跨窗时按本次唤醒归入最后到期的窗口或仍开放的尾部，绝不回填早期窗口。
                 if (last && (count == 1 || end == tick.timestamp_ns))
                     sample(tick, end);
-                const bool at_exit = tick.final && end == tick.timestamp_ns;
+                const bool at_exit = tick.final && end == final_end;
                 publish(end, true, at_exit, last && (!tick.final || at_exit) ? tick.io : std::nullopt);
                 window.advance();
                 auto bucket = pending.extract(progress.completed_windows);
-                if (!bucket.empty())
+                if (!bucket.empty()) {
+                    progress.pending.depth -= bucket.mapped().size();
                     for (const auto& event : bucket.mapped()) consume(event);
+                }
             }
             sample(tick, tick.timestamp_ns);
             if (tick.final && !progress.final)
-                publish(tick.timestamp_ns, false, true, tick.io);
+                publish(final_end, false, true, tick.io);
         }
     }
 }

@@ -22,11 +22,12 @@ struct AppConfig {
     bool embedded = false;
     std::uint32_t resource_interval_ms = 5000;
 
-// 各模块和报告统一使用单调时钟纳秒，配置文件仍以毫秒为单位。
-uint64_t window_ns() const
-{
-    return uint64_t{window_ms} * 1'000'000;
-}
+    // 各模块和报告统一使用单调时钟纳秒，配置文件仍以毫秒为单位。
+    uint64_t window_ns() const
+    {
+        return uint64_t{window_ms} * 1'000'000;
+    }
+};
 
 class ConfigManager {
 public:

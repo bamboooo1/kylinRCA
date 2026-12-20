@@ -60,6 +60,14 @@ def exercise(root):
     rows = [json.loads(line)["data"] for line in path.read_bytes().splitlines()]
     assert len(rows) >= 4 and rows[-1]["final"] and sum(row["final"] for row in rows) == 2
     launch(root / "wrong", 2)
+    # 普通命令行重定向没有轮转回调。首次写入失败后应自动停止，不能等外部信号才检查。
+    direct_env = os.environ.copy()
+    direct_env.pop("KYLINRCA_DIAGNOSES_PATH", None)
+    with open("/dev/full", "wb") as full:
+        result = subprocess.run([sys.argv[1], "--config", config], stdout=full,
+                                stderr=subprocess.PIPE, env=direct_env, timeout=3)
+    assert result.returncode == 1 and b"Cannot write daemon reports" in result.stderr, result.stderr
+    assert not (root / "s").exists()
     # 归档目标为目录时禁止继续无限追加，原活动文件仍可恢复。
     (root / "diagnoses.ndjson.7").unlink()
     (root / "diagnoses.ndjson.7").mkdir()

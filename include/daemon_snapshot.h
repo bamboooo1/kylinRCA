@@ -9,10 +9,19 @@
 #include "memory/analyzer.h"
 #include "syscall/analyzer.h"
 
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+
+// 仅统计 worker 暂存的跨窗完成事件。所有未来窗口共用上限，与入口队列分开计数。
+struct PendingEvents {
+    static constexpr std::size_t capacity = 65'536;
+    std::size_t depth = 0;
+    std::size_t peak = 0;
+    uint64_t capacity_drops = 0;
+};
 
 struct AnalysisProgress {
     uint64_t snapshot_id = 0;
@@ -25,6 +34,7 @@ struct AnalysisProgress {
     uint64_t cpu_events = 0;
     uint64_t lock_events = 0;
     uint64_t io_events = 0;
+    PendingEvents pending;
     uint32_t cpu_interval_ms = 0;
     bool complete = false;
     bool final = false;

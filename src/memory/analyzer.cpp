@@ -169,6 +169,8 @@ MemorySnapshot MemoryAnalyzer::finish_window()
     if (!snapshot_.window.samples) {
         MemorySnapshot empty;
         empty.sample_interval_ms = config_.sample_interval_ms;
+        // 未到采样期限不会改变告警状态。只沿用触发证据，不把旧读数当作本窗样本。
+        empty.diagnoses = snapshot_.diagnoses;
         if (snapshot_.state != MemorySamplingState::disabled)
             empty.state = MemorySamplingState::waiting_for_sample;
         return empty;

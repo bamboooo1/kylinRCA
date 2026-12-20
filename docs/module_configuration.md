@@ -32,8 +32,9 @@ embedded 只把公共窗口改为 2000 ms、资源周期改为 10000 ms、Lock �
 正式配置已有的 `window_ms=1000` 仍会生效，验证预设时需要注释该行。
 升级注意：旧配置省略 enable_memory 时，Memory 从默认关闭变为开启，会定期扫描 procfs。显式写 enable_memory=false 仍关闭。安装器保留已有配置，旧示例中的 false 不会自动改为 true。
 
-公共窗口看 `status.data.completed_windows`，Memory 看 `status.data.memory.sample.end_ns`。
-单独更新 Memory 也会换快照，不能用快照数替代窗口数。资源周期可在 debug 启动日志核对，
+公共窗口看 `status.data.completed_windows`。Memory 独立采样时不额外发布快照，
+可在封窗后查看 `report.data.memory.sample_count` 和 `status.data.memory.sample.end_ns`。
+资源周期可在 debug 启动日志核对，
 等 #64 提供资源记录后再比较相邻记录的单调时间。当前没有启动资源线程或生成资源文件。
 
 所有整数均使用十进制，正 uint32 为 1 到 4294967295。百分比默认范围为 0 到 100。

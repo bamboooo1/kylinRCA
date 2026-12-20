@@ -25,10 +25,11 @@ from check_lock_rca import run_case as run_lock_rca
 from check_memory import run_validation as run_memory
 from io_validation import detach_loop_image, validate
 from pi_scenarios import SYSCALL_FAILURE_WORKLOAD, run_pi_core_case
-from validation_common import (QueryLog, QueryRecorder, query, read_daemon_reports, require, run, save,
-                               start_daemon, stop_monitor)
+from validation_common import (MODULES, QueryLog, QueryRecorder, query, read_daemon_reports, require, run, save,
+                               start_daemon, stop_monitor, write_case_config)
 
 ROOT = Path(__file__).resolve().parents[1]
+
 
 def check_protocol(socket_path):
     """在真实服务上验证错误响应、分段请求和提前断开；最后正常查询确认进程仍可接待。"""
@@ -78,9 +79,7 @@ def module_config_case(output, build, module, active):
     try:
         common = output / "daemon.conf"
         socket_path = output / "daemon.sock"
-        common.write_text(f"socket_path={socket_path}\n" + "window_ms=200\nenable_syscall=false\nenable_io=false\n"
-                          f"enable_cpu={str(module == 'cpu').lower()}\n"
-                          f"enable_lock={str(module == 'lock').lower()}\n")
+        write_case_config(common, (module,), socket_path=socket_path, window_ms=200)
         specific = output / f"{module}.conf"
         if module == "cpu":
             settings = {"high_usage_threshold_percent": 1 if active else 100,
@@ -180,9 +179,8 @@ def check_lock_filter(build, directory, filtered):
         target = workers[0].pid
         specific = directory / "lock.conf"
         specific.write_text(f"target_pid={target}\nstart_map_entries=2048\n" if filtered else "")
-        (directory / "daemon.conf").write_text(
-            f"socket_path={directory / 'daemon.sock'}\nenable_cpu=false\nenable_io=false\n"
-            "enable_syscall=false\nwindow_ms=200\nprofile=embedded\n")
+        write_case_config(directory / "daemon.conf", ("lock",), socket_path=directory / "daemon.sock",
+                          window_ms=200, profile="embedded")
         daemon = start_daemon(build, directory, options=("--lock-config", specific))
         for worker in workers:
             worker.stdin.write(b"\n")
@@ -213,10 +211,7 @@ def run_socket_case(build, run_directory):
     run_directory.mkdir(parents=True)
     socket_path = run_directory / "daemon.sock"
     configuration = run_directory / "daemon.conf"
-    configuration.write_text(
-        f"socket_path={socket_path}\nwindow_ms=500\n"
-        "enable_syscall=true\nenable_cpu=true\nenable_lock=true\nenable_io=false\n"
-    )
+    modules = write_case_config(configuration, ("syscall", "cpu", "lock"), socket_path=socket_path, window_ms=500)
     summary = {"passed": False, "output_dir": str(run_directory), "checks": {}}
     checks = summary["checks"]
     daemon_process = None
@@ -226,10 +221,10 @@ def run_socket_case(build, run_directory):
         daemon_process = start_daemon(build, run_directory, "daemon")
         baseline = query(socket_path, "status")["data"]
         summary["baseline"] = baseline
-        assert baseline["pid"] == daemon_process.pid
-        assert baseline["state"] == "running"
-        assert baseline["modules"] == {"syscall": True, "cpu": True, "lock": True, "io": False, "memory": False}
-        assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
+        require(baseline["pid"] == daemon_process.pid, "Socket 返回的 PID 与本轮 daemon 不符")
+        require(baseline["state"] == "running", "daemon 尚未进入运行状态")
+        require(baseline["modules"] == modules, f"Socket 模块开关不符，期望 {modules}，实际 {baseline['modules']}")
+        require(stat.S_IMODE(socket_path.stat().st_mode) == 0o600, "Socket 权限应为 0600")
         checks["status_and_permissions"] = True
 
         syscall_workload = subprocess.Popen([sys.executable, "-c",
@@ -333,9 +328,10 @@ def run_socket_case(build, run_directory):
         daemon_process.send_signal(signal.SIGINT)
         assert daemon_process.wait(timeout=5) == 0 and not socket_path.exists()
         checks["sigint_cleanup"] = True
-        configuration.write_text(configuration.read_text().replace("enable_cpu=true", "enable_cpu=false"))
+        modules = write_case_config(configuration, ("syscall", "lock"), socket_path=socket_path, window_ms=500)
         daemon_process = start_daemon(build, run_directory, "restart")
-        assert query(socket_path, "status")["data"]["modules"]["cpu"] is False
+        actual = query(socket_path, "status")["data"]["modules"]
+        require(actual == modules, f"重启后模块开关不符，期望 {modules}，实际 {actual}")
         assert query(socket_path, "top")["data"]["cpu"] is None
         assert query(socket_path, "report")["data"]["cpu"] is None
         checks["restart_and_disabled_module"] = True
@@ -385,8 +381,7 @@ def run_io_case(output, args):
         config = output / "daemon.conf"
         socket_path = output / "daemon.sock"
         # 公共配置只控制 daemon，I/O 专用规则通过独立模块文件传入。
-        config.write_text(f"socket_path={socket_path}\n" + "window_ms=1000\nenable_syscall=true\nenable_cpu=true\n"
-                          "enable_lock=true\nenable_io=true\nenable_memory=true\n")
+        write_case_config(config, MODULES, socket_path=socket_path, window_ms=1000)
         io_config = output / "io.conf"
         io_config.write_text(f"latency_threshold_us={args.threshold_us}\n"
                              f"min_samples={args.min_samples}\ndevice={device}\n")
@@ -543,19 +538,18 @@ def validate_modes(build, output):
     全关闭时明确非零退出；保存各模式日志和结果，失败时抛异常并回收当前进程。
     """
     results = []
-    for name, switches in (("io-only-default", (False, False, False, True)),
-                           ("io-disabled", (True, True, True, False)),
-                           ("all-disabled", (False, False, False, False))):
+    for name, enabled in (("io-only-default", ("io",)),
+                          ("io-disabled", ("syscall", "cpu", "lock")),
+                          ("all-disabled", ())):
         directory = output / name
         directory.mkdir()
         config = directory / "daemon.conf"
         socket_path = directory / "daemon.sock"
-        config.write_text(f"socket_path={socket_path}\n" + "\n".join(f"enable_{key}={str(value).lower()}"
-                          for key, value in zip(("syscall", "cpu", "lock", "io"), switches)) + "\n")
+        modules = write_case_config(config, enabled, socket_path=socket_path)
         command = [str(build / "kylinrcad"), "--config", str(config)]
         process = None
         try:
-            if not any(switches):
+            if not enabled:
                 with (directory / "reports.json").open("w") as out, (directory / "daemon.log").open("w") as log:
                     process = subprocess.Popen(command, stdout=out, stderr=log)
                     require(process.wait(timeout=10) != 0, "all-disabled config accepted")
@@ -565,10 +559,9 @@ def validate_modes(build, output):
                 time.sleep(2.2)
                 replies = {command: query(socket_path, command) for command in ("status", "top", "report")}
                 save(directory / "queries.json", replies)
-                require(replies["status"]["data"]["modules"] ==
-                        dict(zip(("syscall", "cpu", "lock", "io", "memory"), (*switches, False))),
-                        name + " wrong Socket module state")
-                require((replies["report"]["data"]["io"] is not None) == switches[3],
+                actual = replies["status"]["data"]["modules"]
+                require(actual == modules, f"{name} 模块开关不符，期望 {modules}，实际 {actual}")
+                require((replies["report"]["data"]["io"] is not None) == modules["io"],
                         name + " wrong Socket I/O result")
                 process.send_signal(signal.SIGINT)
                 require(process.wait(timeout=10) == 0, name + " shutdown failed")
@@ -576,12 +569,12 @@ def validate_modes(build, output):
                 rows = read_daemon_reports(directory / "reports.json")
                 require(rows and rows[-1]["final"], name + " missing final report")
                 status = rows[-1]["io"]
-                require((status is not None) == switches[3], name + " wrong I/O state")
-                if switches[3]:
+                require((status is not None) == modules["io"], name + " wrong I/O state")
+                if modules["io"]:
                     io_windows = module_windows(rows, "io")
                     require(io_windows and all(r["latency_threshold_ns"] == 10000000 for r in io_windows),
                             "product default changed")
-                    require(all(r[module] is None for r in rows for module in ("cpu", "lock", "syscall")),
+                    require(all(r[module] is None for r in rows for module in ("cpu", "lock", "syscall", "memory")),
                             "disabled module emitted report")
                 else:
                     require(all(r["io"] is None for r in rows), "disabled I/O emitted data")

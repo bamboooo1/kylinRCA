@@ -57,6 +57,7 @@ Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在
 | `window_start_ns`、`window_end_ns` | 本批公共窗口边界，初始快照两者均为 `started_ns` |
 | `cpu_sample_interval_ms` | CPU 的生效采样间隔，未配置时等于 `window_ms` |
 | `late_syscalls` | 完成时间早于当前窗口起点、只能纳入运行期累计的调用数 |
+| `pending_events` | Syscall、Lock、I/O 跨窗暂存区的总容量 `capacity`、发布时深度 `depth`、运行期峰值 `peak` 和累计丢弃数 `capacity_drops` |
 | `modules` | syscall/cpu/lock/io/memory 的实际启用状态 |
 | `processed_events` | 分析线程自启动以来消费的四类事件数量，不包含 tick |
 | `sampling` | syscall/cpu/lock/io 的采样状态，取值为 disabled、waiting_for_sample、ok、unavailable |
@@ -64,7 +65,9 @@ Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在
 | `io` | I/O 累计读写、字节、无效/迟到/容量丢弃和 `probe` 计数；禁用时为 null |
 | `memory` | Memory 采样状态、采样间隔和最近样本 |
 
-消费计数包含随后被分析器拒绝的事件，并非 BPF 内核总数。I/O 累计迟到计数为 `status.data.io.late_events`，
+消费计数包含随后被分析器拒绝的事件。跨窗暂存事件在交给分析器时计入 `processed_events`。
+所有未来窗口共用 65,536 条额度，超限时只丢弃新到的跨窗事件，计入 `pending_events.capacity_drops`，
+不计入消费量、入口队列丢弃或 I/O 模块内部的容量丢弃。I/O 累计迟到计数为 `status.data.io.late_events`，
 Lock 分析器的细分计数在 `report.data.lock`。
 所有时间戳和耗时以纳秒计；时间戳使用 CLOCK_MONOTONIC，不是日历时间。
 Syscall、Lock 和 I/O 结算的空窗仍是可用窗口。CPU 未到采样期限的空窗为 `waiting_for_sample`。
@@ -101,8 +104,9 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
 ## report
 
 外层含 `snapshot_id`、`updated_ns`、`final`、`window_start_ns`、`window_end_ns`、
-`window_complete`、`completed_windows`、`diagnoses`、`window_diagnoses` 和五个模块明细。
+`window_complete`、`completed_windows`、`pending_events`、`diagnoses`、`window_diagnoses` 和五个模块明细。
 禁用的模块和还没有窗口的 CPU、Lock、I/O、Memory 明细为 `null`。
+`pending_events` 与同一快照的 status 一致。实采脚本读取逐窗报告时会检查是否发生过暂存丢弃。
 
 - `data.syscall` 含 `since_ns`、`until_ns` 和 `processes`。累计表会清理已退出且超过 60 秒无事件的进程。
 - `data.cpu` 含系统使用率、有效的调度等待汇总、窗口和实际配置 `thresholds`。
@@ -117,6 +121,8 @@ Lock 读取最近结算窗口，仅排名 wait_count>0 的对象。I/O 仅排名
   `window_abnormal` 是当窗的指标判断，尚待确认的连续次数在设备统计中。活动告警的连续次数在其证据中。
 - `data.diagnoses` 是五模块当前已确认的告警数组。每项含 `type`、`target`、`window`、
   `confidence` 和 `evidence`。恢复观察期间，`window` 仍指向最近一次满足条件的证据窗口。
+  CPU 或 Memory 尚未到采样期限时，即使本窗明细为 `null`，活动告警仍在，证据时间保持不变。
+  空窗不会把此前的触发重复记入 `window_diagnoses`。
   Lock 和 I/O 的 `evidence.recovery_windows` 表示当前恢复进度。告警恢复后从数组撤下，
   可结合 `status.data.sampling` 和 `status.data.memory` 确认采样可用性。
 
@@ -179,6 +185,9 @@ daemon 标准输出统一为逐行 JSON，每行形如 `{"type":"daemon_report",
 核对退出时的 I/O 累计计数及探针健康。平时通过 `status.data.io` 查询这一组计数。
 每个完整公共窗口只输出一次。采样、告警确认和全局发布可以发生在不同时间。
 补算时读取 stdout 可见逐窗结果，Socket 只提供最近一次发布的快照。
+若 Syscall、Lock 或 I/O 在停机截止时刻 T 完成，尾窗的排他右端点为 T + 1 ns。
+T 恰好是整窗边界时，先输出截至 T 的完整窗口，再输出 `[T, T + 1 ns)` 的最终尾窗，
+只有后者带 `final=true`，两份报告的 `completed_windows` 相同。
 原始事件专项与 daemon 共用探针和 RingBuffer 接收。daemon 运行日志走标准错误。
 
 ## Memory 查询与规则

@@ -63,10 +63,10 @@ sudo python3 scripts/service.py uninstall
 五个模块按公共 `window_ms` 同时结算。CPU 和 Memory 各自通过模块文件中的
 `sample_interval_ms` 指定采样间隔。以 5 秒公共窗口、1 秒 CPU 和 500 毫秒 Memory 为例，
 正常一窗汇总 5 份 CPU 差分和 10 次 Memory 读数，客户端只看到一次更新。
-`report.data.diagnoses` 是当前告警，`window_diagnoses` 保留窗内确认的采样异常，
+`report.data.diagnoses` 是当前告警，未到采样期限的空窗仍保留活动告警的原始证据。
+`window_diagnoses` 保留窗内确认的采样异常，
 包括已经恢复的 OOM 风险。长窗口会增加告警可见延迟。详见[窗口与数据流](design.md#启动窗口与查询)。
 
-在第一个终端启动正式 daemon。示例配置默认启用四类 BPF 模块，Memory 可按需开启。
 在第一个终端启动正式 daemon。完整示例默认启用四类 BPF 模块和 Memory。旧配置省略 enable_memory 时也会开启，需关闭请显式设为 false。
 
 ```bash

@@ -26,6 +26,13 @@ const char* sampling_name(bool enabled, bool ready, bool unavailable = false)
     return ready ? "ok" : "waiting_for_sample";
 }
 
+// status 和逐窗报告都保留暂存容量、发布时的深度和运行期峰值、丢弃总数。
+void write_pending_events(std::ostream& out, const PendingEvents& pending)
+{
+    out << "{\"capacity\":" << pending.capacity << ",\"depth\":" << pending.depth
+        << ",\"peak\":" << pending.peak << ",\"capacity_drops\":" << pending.capacity_drops << '}';
+}
+
 // 汇总窗口是否可用及部分证据的有效性，查询者可以区分空闲、等待和采样中断。
 std::string make_status_json(const kylinrca::AppConfig& settings,
                              const AnalysisProgress& progress, const CpuWindow& cpu,
@@ -42,7 +49,9 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
            << ",\"window_start_ns\":" << progress.window_start_ns
            << ",\"window_end_ns\":" << progress.window_end_ns
            << ",\"late_syscalls\":" << progress.late_syscalls
-           << ",\"cpu_sample_interval_ms\":" << progress.cpu_interval_ms
+           << ",\"pending_events\":";
+    write_pending_events(output, progress.pending);
+    output << ",\"cpu_sample_interval_ms\":" << progress.cpu_interval_ms
            << ",\"window_ms\":" << settings.window_ms
            << ",\"modules\":{\"syscall\":" << settings.enable_syscall
            << ",\"cpu\":" << settings.enable_cpu
@@ -124,7 +133,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
 {
     // 先从分析器读取同一次发布的诊断。JSON 在发布前生成，Markdown 查询仍读取这个值。
     DiagnosisReport diagnosis_report{progress.snapshot_id, progress.window_end_ns, progress.final,
-                                     collect_diagnoses(syscall_diagnosis, cpu_window.samples ? &cpu_analysis : nullptr,
+                                     collect_diagnoses(syscall_diagnosis, settings.enable_cpu ? &cpu_analysis : nullptr,
                                                        lock_analysis, io_state, memory), progress.window_diagnoses};
     std::ostringstream hotspots;
     hotspots << "{\"snapshot_id\":" << progress.snapshot_id
@@ -188,7 +197,9 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
             << ",\"window_end_ns\":" << progress.window_end_ns
             << ",\"window_complete\":" << progress.complete
             << ",\"completed_windows\":" << progress.completed_windows
-            << ",\"syscall\":";
+            << ",\"pending_events\":";
+    write_pending_events(reports, progress.pending);
+    reports << ",\"syscall\":";
     if (settings.enable_syscall) {
         reports << "{\"since_ns\":" << progress.started_ns << ",\"until_ns\":"
                 << progress.window_end_ns << ",\"processes\":";

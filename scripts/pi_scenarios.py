@@ -18,10 +18,10 @@ from types import SimpleNamespace
 
 from check_memory import run_validation as run_memory
 from io_validation import detach_loop_image
-from validation_common import QueryLog, query, require, run, save, start_daemon, stop_monitor
+from validation_common import (MODULES, QueryLog, query, require, run, save, start_daemon, stop_monitor,
+                               write_case_config, write_rules)
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("cpu", "syscall", "memory", "lock", "io")
 BPF_MODULES = ("cpu", "syscall", "lock", "io")
 
 # 共存验收只制造失败调用；Syscall 单项还在同一 PID 中产生成功写入，兼顾累计统计与诊断。
@@ -74,11 +74,6 @@ class ScenarioSkipped(Exception):
 def utc_now():
     """返回 UTC 墙钟时间，用于归档；诊断窗口仍用单调时钟核对。"""
     return datetime.now(timezone.utc).isoformat()
-
-
-def write_rules(path, settings):
-    """把场景专用阈值写入独立配置文件，供本轮 daemon 读取和归档。"""
-    path.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
 
 
 def check_support(build, module):
@@ -176,12 +171,13 @@ def observe(module, frame, workload, device):
 
 def run_bpf_case(args, output, modules, result, *, legacy=False):
     """驱动指定 BPF 负载并轮询正式 CLI，核对统计、诊断和恢复；退出总会检查进程、Socket 和镜像。"""
-    enabled = {module: module in modules for module in ("syscall", "cpu", "lock", "io", "memory")}
+    socket_path = Path(result["socket_path"])
+    common = output / "daemon.conf"
+    enabled = write_case_config(common, modules, socket_path=socket_path, window_ms=500)
     result.update(modules=enabled, workloads={}, evidence={}, diagnoses={})
     processes = {}
     daemon = None
     image = None
-    socket_path = Path(result["socket_path"])
     signal.setitimer(signal.ITIMER_REAL, args.timeout)
     try:
         for module in modules:
@@ -203,9 +199,6 @@ def run_bpf_case(args, output, modules, result, *, legacy=False):
             info = os.stat(loop)
             device = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
             result.update(loop=loop, device=device)
-        common = output / "daemon.conf"
-        write_rules(common, {"socket_path": socket_path, "window_ms": 500,
-                             **{f"enable_{name}": str(value).lower() for name, value in enabled.items()}})
         commands, options = workload_plans(args, output, modules, legacy, loop)
         result["daemon_command"] = [str(args.build / "kylinrcad"), "--config", str(common), *options]
         try:
