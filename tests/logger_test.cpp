@@ -13,6 +13,20 @@ int main()
     std::ostringstream output;
     auto* previous = std::cerr.rdbuf(output.rdbuf());
 
+    // 遍历四种最低等级，逐一验证边界本身可见、更低等级被过滤。
+    const LogLevel levels[] = {LogLevel::Debug, LogLevel::Info, LogLevel::Warn, LogLevel::Error};
+    const char* names[] = {"DEBUG", "INFO", "WARN", "ERROR"};
+    std::set<std::string> matrix;
+    for (int minimum = 0; minimum < 4; ++minimum) {
+        logger.set_level(levels[minimum]);
+        for (int level = 0; level < 4; ++level) {
+            const auto tag = std::to_string(minimum) + "-" + std::to_string(level);
+            logger.log(levels[level], "matrix", tag);
+            if (level >= minimum)
+                matrix.insert(std::string(" [") + names[level] + "] [matrix] " + tag);
+        }
+    }
+    logger.set_level(LogLevel::Info);
     logger.log(LogLevel::Debug, "test", "hidden");
     logger.log(LogLevel::Info, "test", "visible");
     logger.set_level(LogLevel::Debug);
@@ -32,6 +46,7 @@ int main()
     std::set<std::string> expected{
         " [INFO] [test] visible", " [DEBUG] [test] enabled", " [ERROR] [test] first\\nsecond\\rthird",
     };
+    expected.merge(matrix);
     for (int i = 0; i < 100; ++i) {
         expected.insert(" [WARN] [worker] child-" + std::to_string(i));
         expected.insert(" [WARN] [worker] main-" + std::to_string(i));

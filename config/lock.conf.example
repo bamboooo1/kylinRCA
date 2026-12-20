@@ -1,4 +1,8 @@
 # Lock 模块配置，通过 --lock-config 传入；省略字段保留现有默认值。
+# 仅过滤 Lock 模块，0 表示全部，正数表示 daemon 所在 PID 命名空间中的进程号。
+# target_pid=0
+# 等待起点表容量 1024..65536 条，省略时 full 使用 16384，embedded 使用 4096。
+# start_map_entries=16384
 # 下列时间单位为微秒，均为正 uint32，要求最短等待 <= 平均等待阈值 <= 最大等待阈值。
 minimum_wait_us=1000
 average_wait_threshold_us=10000

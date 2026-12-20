@@ -20,11 +20,16 @@
 #include <atomic>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <filesystem>
 #include <iostream>
 #include <string_view>
 #include <string>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -45,6 +50,44 @@ void request_stop(int)
     stop_requested.store(true, std::memory_order_relaxed);
 }
 
+// 服务启动和每次输出前核对 systemd 打开的 stdout 与配置路径，防止误轮转其他文件。
+// 按整行长度提前切换，单行超过目标时单独保存。失败抛出异常，交给 daemon 记录并停止。
+void prepare_diagnoses(std::size_t bytes)
+{
+    constexpr std::size_t limit = 8 * 1024 * 1024;
+    const std::string path = std::getenv("KYLINRCA_DIAGNOSES_PATH");
+    struct stat current{}, named{};
+    const int flags = fcntl(STDOUT_FILENO, F_GETFL);
+    if (flags < 0 || !(flags & O_APPEND) || fstat(STDOUT_FILENO, &current) ||
+        !S_ISREG(current.st_mode) || lstat(path.c_str(), &named) ||
+        named.st_dev != current.st_dev || named.st_ino != current.st_ino)
+        throw std::runtime_error("Expected append stdout at " + path);
+    if (!bytes || !current.st_size || current.st_size + bytes <= limit)
+        return;
+
+    // 只有分析线程写 stdout，每条报告都已刷新。先移动旧归档，保留最近七份。
+    for (int i = 7; i >= 1; --i) {
+        const auto from = i == 1 ? path : path + "." + std::to_string(i - 1);
+        const auto to = path + "." + std::to_string(i);
+        if (rename(from.c_str(), to.c_str()) && (i == 1 || errno != ENOENT))
+            throw std::system_error(errno, std::generic_category(), "rotate " + from);
+    }
+
+    // rename 后 fd 1 仍指向归档，必须重新绑定。创建失败时尝试恢复原路径，不截断已有记录。
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        const int error = errno;
+        if (error != EEXIST && link((path + ".1").c_str(), path.c_str()) == 0)
+            unlink((path + ".1").c_str());
+        throw std::system_error(error, std::generic_category(), "create " + path);
+    }
+    const bool failed = fchmod(fd, current.st_mode & 0640) || dup2(fd, STDOUT_FILENO) < 0;
+    const int error = errno;
+    close(fd);
+    if (failed)
+        throw std::system_error(error, std::generic_category(), "redirect " + path);
+}
+
 // main 将探针目录及各模块配置交给主线程。目录为空时沿用构建路径，模块组合无效返回 2，运行故障返回 1。
 // 公共窗口、CPU 和 Memory 各有期限，到期后复用队列通知 worker。正常停机返回 0。
 // 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
@@ -53,6 +96,20 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         const SyscallConfig& syscall_config)
 {
     Logger runtime_log(config.log_level);
+    const auto prepare = std::getenv("KYLINRCA_DIAGNOSES_PATH") ? prepare_diagnoses : nullptr;
+    if (prepare) {
+        try {
+            prepare(0);
+        } catch (const std::exception& error) {
+            runtime_log.log(LogLevel::Error, "diagnoses", error.what());
+            return config_error;
+        }
+    }
+    runtime_log.log(LogLevel::Debug, "config",
+                    std::string("profile=") + (config.embedded ? "embedded" : "full") +
+                    " window_ms=" + std::to_string(config.window_ms) +
+                    " sample_interval_ms=" + std::to_string(memory_config.sample_interval_ms) +
+                    " resource_interval_ms=" + std::to_string(config.resource_interval_ms));
     if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
         !config.enable_io && !config.enable_memory) {
         runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock, I/O or Memory");
@@ -98,8 +155,8 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
                           configure_cpu_namespace, consumer, runtime_log)) ||
         (config.enable_lock &&
          !lock_probe.start("lock", probe_path(KYLINRCA_LOCK_BPF_OBJECT).c_str(),
-                           [](bpf_object* object) { return configure_lock_probe(object, 0); },
-                           consumer, runtime_log)) ||
+                           [&](bpf_object* object) { return configure_lock_probe(object, lock_config.target_pid); },
+                           consumer, runtime_log, {"start_map", lock_config.capacity(config.embedded)})) ||
         // I/O 启动时传入设备配置函数，完成 events 接收登记和全部请求生命周期探针挂载。
         (config.enable_io &&
          !io_probe.start("io", probe_path(KYLINRCA_IO_BPF_OBJECT).c_str(),
@@ -130,7 +187,18 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         return 1;
     }
     // 主线程只负责采集和定时消息，分析线程独占 Analyzer，接待线程只读取统一快照。
-    std::thread worker([&] { analyze_events(queue, analysis_settings, started_ns, snapshots, std::cout); });
+    bool worker_failed = false;
+    std::thread worker([&] {
+        try {
+            analyze_events(queue, analysis_settings, started_ns, snapshots, std::cout, prepare);
+        } catch (const std::exception& error) {
+            // 输出失败后不再有消费者，关闭队列并通知主线程停止采集。
+            worker_failed = true;
+            stop_requested.store(true, std::memory_order_relaxed);
+            queue.close();
+            runtime_log.log(LogLevel::Error, "analysis", error.what());
+        }
+    });
     runtime_log.log(LogLevel::Info, "daemon", "Ready");
 
     int result = 0;
@@ -202,7 +270,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     // 关闭只表示后续不再生产消息，不清空队列；等待分析线程排空并输出最终结果。
     queue.close();
     worker.join();
-    return result;
+    return worker_failed ? 1 : result;
 }
 
 } // 本文件辅助对象和函数命名空间结束

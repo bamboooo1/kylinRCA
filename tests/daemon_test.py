@@ -937,6 +937,17 @@ class DaemonPipelineTest(unittest.TestCase):
                 invalid = root / "invalid.conf"
                 invalid.write_text("window_ms=1000\n")
                 run_config_option(binary, [option, str(invalid)], False)
+            # 即使公共配置允许启动探针，非法模块字段也必须在挂载之前定位到文件、行和键。
+            for option, key, value in (("--config", "profile", "unknown"),
+                                       ("--config", "resource_interval_ms", "999"),
+                                       ("--memory-config", "sample_interval_ms", "bad"),
+                                       ("--lock-config", "target_pid", "-1"),
+                                       ("--lock-config", "start_map_entries", "65537")):
+                invalid.write_text(f"# 测试\n{key}={value}\n")
+                result = run_config_option(binary, [option, str(invalid)], False)
+                self.assertEqual(result.returncode, 2)
+                for detail in (str(invalid), "line 2", key):
+                    self.assertIn(detail, result.stderr)
             cpu = root / "cpu.conf"
             cpu.write_text("high_usage_threshold_percent=80.5\nrecovery_threshold_percent=50.25\n")
             lock = root / "lock.conf"

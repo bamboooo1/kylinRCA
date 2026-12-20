@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -44,7 +45,8 @@ DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, u
 }
 
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
-                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports)
+                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports,
+                    void (*prepare_report)(std::size_t))
 {
     const auto& common = settings.common;
     SyscallAnalyzer syscall_totals;
@@ -134,31 +136,61 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
     };
 
     // 每个完整窗口恰好调用一次。停机尾窗仅结算剩余数据，不产生新 Syscall 告警。
-    const auto publish = [&](uint64_t end, bool complete, bool final, const std::optional<IoProbeHealth>& health) {
+    const auto publish = [&](uint64_t end, bool complete, bool final,
+                             const std::optional<IoProbeHealth>& health) {
         progress.window_start_ns = window.start_ns();
         progress.window_end_ns = end;
         progress.final = final;
         progress.complete = complete;
+
+        // 只有完整窗口才增加窗口计数并更新 Syscall 诊断。
         if (complete) {
             ++progress.completed_windows;
             if (common.enable_syscall)
-                syscall_diagnosis = make_syscall_diagnosis(syscall_window.error_burst(settings.syscall),
-                                                           settings.syscall, window.start_ns(), end);
+                syscall_diagnosis = make_syscall_diagnosis(
+                    syscall_window.error_burst(settings.syscall),
+                    settings.syscall, window.start_ns(), end);
         }
+
+        // 按统一窗口边界结算 Lock 和 I/O，尾窗保留各模块原有的处理规则。
         if (end > window.start_ns()) {
-            if (common.enable_lock) lock_analysis.finish_window(end, complete);
-            if (common.enable_io) io_analysis.finish_window(end, complete);
+            if (common.enable_lock)
+                lock_analysis.finish_window(end, complete);
+            if (common.enable_io)
+                io_analysis.finish_window(end, complete);
         }
+
+        // 生成并发布统一快照，确保 Socket 查询和诊断输出使用同一份分析结果。
         ++progress.snapshot_id;
         const auto published = snapshots.publish(make_daemon_snapshot(
-            common, progress, syscall_totals, syscall_window, cpu_window, cpu_analysis, lock_analysis,
-            make_io_snapshot(common.enable_io, io_analysis, health), memory_analysis.finish_window(), syscall_diagnosis));
-        reports << "{\"type\":\"daemon_report\",\"data\":" << published->report_json << "}\n" << std::flush;
+            common, progress, syscall_totals, syscall_window,
+            cpu_window, cpu_analysis, lock_analysis,
+            make_io_snapshot(common.enable_io, io_analysis, health),
+            memory_analysis.finish_window(), syscall_diagnosis));
+
+        // 写入前计算完整 NDJSON 记录的字节数，避免轮转时拆分单条诊断报告。
+        constexpr char prefix[] = "{\"type\":\"daemon_report\",\"data\":";
+        constexpr char suffix[] = "}\n";
+
+        // 服务模式下检查诊断文件大小，必要时完成归档并重新绑定标准输出。
+        if (prepare_report)
+            prepare_report(sizeof(prefix) - 1 +
+                           published->report_json.size() +
+                           sizeof(suffix) - 1);
+
+        // 写入完整报告并立即刷新输出缓冲区。
+        reports << prefix << published->report_json << suffix << std::flush;
+
+        // 服务模式下写入失败时通知上层停止采集，避免静默丢失诊断报告。
+        if (prepare_report && !reports)
+            throw std::runtime_error("Cannot write diagnoses.ndjson");
+
+        // 当前窗口发布完成，清理窗口级统计，为下一窗口做准备。
         syscall_window = {};
         cpu_window = {};
         progress.window_diagnoses.clear();
     };
-
+  
     while (auto message = queue.wait_pop()) {
         if (const auto* call = std::get_if<syscall_event>(&*message)) {
             route(*call);

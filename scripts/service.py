@@ -25,6 +25,7 @@ def files(build, core):
         Path("usr/local/sbin/kylinrcad"): (build / "kylinrcad", 0o755),
         Path("usr/local/bin/kylinrca_client"): (build / "kylinrca_client", 0o755),
         Path("etc/systemd/system") / UNIT: (PROJECT / "packaging" / UNIT, 0o644),
+        Path("etc/systemd/journald@kylinrca.conf"): (PROJECT / "packaging/journald@kylinrca.conf", 0o644),
     }
     for module in ("syscall", "cpu") if core else ("syscall", "cpu", "lock", "io"):
         name = module + ".bpf.o"

@@ -26,7 +26,9 @@ DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, u
 
 // 分析线程独占各个 Analyzer，消费队列直至关闭并排空，逐窗结算并统一发布快照。
 // 主线程停止采集后必须发送 final tick，结算 I/O 和 Lock 尾窗；reports 接收单行统一 JSON。
+// 服务可传入写前回调，按整行字节数切换输出文件。回调失败由启动分析线程的调用方处理。
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
-                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports);
+                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports,
+                    void (*prepare_report)(std::size_t) = nullptr);
 
 #endif

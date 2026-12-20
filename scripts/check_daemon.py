@@ -167,6 +167,47 @@ def module_config_case(output, build, module, active):
     return result
 
 
+def check_lock_filter(build, directory, filtered):
+    """配置专项同步放行两个竞争进程，核对内核回读容量与报告进程集合，失败时回收全部子进程。"""
+    directory.mkdir()
+    workers = []
+    daemon = None
+    try:
+        command = [build / "kylinrca_lock_test", "--scenario", "contention", "--threads", "8", "--hold-ms", "300"]
+        for index in range(2):
+            with (directory / f"worker-{index}.log").open("w") as log:
+                workers.append(subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=log))
+        target = workers[0].pid
+        specific = directory / "lock.conf"
+        specific.write_text(f"target_pid={target}\nstart_map_entries=2048\n" if filtered else "")
+        (directory / "daemon.conf").write_text(
+            f"socket_path={directory / 'daemon.sock'}\nenable_cpu=false\nenable_io=false\n"
+            "enable_syscall=false\nwindow_ms=200\nprofile=embedded\n")
+        daemon = start_daemon(build, directory, options=("--lock-config", specific))
+        for worker in workers:
+            worker.stdin.write(b"\n")
+            worker.stdin.close()
+        for worker in workers:
+            require(worker.wait(timeout=10) == 0, "竞争进程失败")
+        time.sleep(.5)
+        daemon.terminate()
+        require(daemon.wait(timeout=10) == 0, "daemon 退出失败")
+        rows = read_daemon_reports(directory / "daemon.json")
+        observed = {p["pid"] for row in rows if row["lock"] for p in row["lock"]["processes"]
+                    if any(lock["event_count"] for lock in p["locks"])}
+        pids = {worker.pid for worker in workers}
+        require(observed == {target} if filtered else pids <= observed, f"PID 过滤失败 {pids} -> {observed}")
+        entries = 2048 if filtered else 4096
+        require(f"start_map requested={entries} actual={entries}" in (directory / "daemon.log").read_text(),
+                "内核回读容量与预期不符")
+        return {"workers": sorted(pids), "target_pid": target if filtered else 0,
+                "observed": sorted(observed), "entries": entries}
+    finally:
+        for worker in workers:
+            stop_monitor(worker)
+        stop_monitor(daemon)
+
+
 def run_socket_case(build, run_directory):
     """验证三模块热点身份、runtime、协议和两种退出信号；成功失败都清理进程并保存结果。"""
     run_directory.mkdir(parents=True)
@@ -607,6 +648,11 @@ def main():
                     name = module + ("-alert" if active else "-control")
                     summary["cases"][name] = module_config_case(output / name, arguments.build, module, active)
                     print("PASS " + name, flush=True)
+        if arguments.suite in ("all", "config"):
+            for filtered in (False, True):
+                name = "lock-filter" if filtered else "lock-unfiltered"
+                summary["cases"][name] = check_lock_filter(arguments.build, output / name, filtered)
+                print("PASS " + name, flush=True)
         if arguments.suite in ("all", "cpu"):
             summary["cases"]["cpu-raw"] = run_cpu_probe(arguments.build, output / "cpu-raw")
             for label, overloaded in (("cpu-full", False), ("cpu-pressure", True)):
