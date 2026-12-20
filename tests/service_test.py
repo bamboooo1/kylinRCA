@@ -37,6 +37,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(policy.read_bytes(), (SCRIPT.parents[1] / "packaging" / policy.name).read_bytes())
         unit = self.root / "etc/systemd/system/kylinrcad.service"
         self.assertIn("LogNamespace=kylinrca", unit.read_text().splitlines())
+        target = "/var/log/kylinrca/diagnoses.ndjson"
+        self.assertIn("StandardOutput=append:" + target, unit.read_text().splitlines())
+        self.assertIn("Environment=KYLINRCA_DIAGNOSES_PATH=" + target, unit.read_text().splitlines())
+        self.assertIn("enable_memory=true", self.config.read_text().splitlines())
         expected = {"cpu.bpf.o", "syscall.bpf.o"}
         if not CORE:
             expected.update(("io.bpf.o", "lock.bpf.o"))

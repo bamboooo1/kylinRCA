@@ -25,11 +25,13 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 | `socket_path` | `/run/kylinrca/kylinrca.sock` | 有效且能装入 Unix Socket 地址的绝对路径 |
 | `window_ms` | 1000 | 整数 1 到 60000，控制 CPU 采样及 Syscall、Lock、I/O 的公共 tick |
 | `enable_syscall`、`enable_cpu`、`enable_lock`、`enable_io` | `true` | 布尔值，Core-only 启动时须关闭 Lock 和 I/O |
-| `enable_memory` | `false` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
+| `enable_memory` | `true` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
 
 先选预设，再应用显式字段，文件行序和命令行选项顺序均不影响覆盖。省略 profile 保留原行为。
 embedded 只把公共窗口改为 2000 ms、资源周期改为 10000 ms、Lock 起点表改为 4096 条。
 正式配置已有的 `window_ms=1000` 仍会生效，验证预设时需要注释该行。
+升级注意：旧配置省略 enable_memory 时，Memory 从默认关闭变为开启，会定期扫描 procfs。显式写 enable_memory=false 仍关闭。安装器保留已有配置，旧示例中的 false 不会自动改为 true。
+
 公共窗口看 `status.data.completed_windows`，Memory 看 `status.data.memory.sample.end_ns`。
 单独更新 Memory 也会换快照，不能用快照数替代窗口数。资源周期可在 debug 启动日志核对，
 等 #64 提供资源记录后再比较相邻记录的单调时间。当前没有启动资源线程或生成资源文件。
@@ -116,8 +118,23 @@ Logger 按 debug、info、warn、error 从低到高过滤，保留最低等级�
 持久日志单文件目标上限 8 MiB，最长一天轮转，归档保留最多七天，空间预算 64 MiB。
 达到大小或时间条件后 journald 切换活跃文件，应用沿用原 stderr。空间不足时可能更早清理，
 清理针对归档文件，活跃文件及分配粒度可能导致短时超额。诊断 stdout 独立追加到
-`/var/log/kylinrca/diagnoses.ndjson`，不计入 journal 预算，长稳测试前应单独检查剩余空间。
-服务的 `UMask=0077` 限制新建文件，安装器初始化报告为 0640，目录为 0750。
+`/var/log/kylinrca/diagnoses.ndjson`，不计入 journal 预算。
+服务的 UMask=0077 限制新建文件，安装器初始化报告为 0640，目录为 0750。
+
+### 诊断报告轮转
+
+服务单元通过 KYLINRCA_DIAGNOSES_PATH 指定与 StandardOutput=append 相同的路径。
+daemon 启动和每次输出前核对追加模式、设备号和 inode。路径不符时拒绝启动或终止写入。
+没有该环境变量时，终端和手动重定向沿用普通 stdout，不自动管理文件。
+
+单个 daemon 独占报告路径及数字后缀。下一整行将使非空文件超过 8 MiB 时，先将归档依次后移，
+活动文件改名为 diagnoses.ndjson.1，重建活动文件并重新绑定 fd 1，再写入该行。
+最多保留 .1 至 .7，.1 最新。正常预算为 8 × 8 MiB，独立于 journal。
+单条超大报告保持完整，升级前的大文件也会整体归档，实际占用可超预算。不要再对同一文件运行外部轮转。
+多次改名不具备事务性，磁盘故障或强杀可能留下不完整的归档序列或末行。输出故障记录到 stderr 并以 1 退出。
+
+用 ctest --test-dir build-w64 -R 'diagnoses_rotation|service_installation' -V 复核安装、归档淘汰、
+权限、重启追加和故障退出。长稳验收还需核对实际服务的活动文件、七份归档、逐行 JSON 及重启后的新报告。
 
 ```bash
 sudo systemctl restart kylinrcad

@@ -52,6 +52,7 @@ sudo /usr/local/bin/kylinrca_client status
 sudo python3 scripts/service.py uninstall
 ```
 
+服务的诊断报告由 daemon 按整行轮转，目标每文件 8 MiB，保留 7 份归档。升级时需同时更新服务单元和程序。
 服务的运行日志使用独立的 journal 命名空间，安装环境需支持 `LogNamespace=`。
 用 `sudo journalctl --namespace=kylinrca -u kylinrcad -n 40` 查询。服务启动前的 systemd 错误查
 `sudo journalctl -u kylinrcad`。配置优先级、Lock 过滤、日志保留和重启复测见
@@ -59,7 +60,7 @@ sudo python3 scripts/service.py uninstall
 
 ## 启动与查询
 
-在第一个终端启动正式 daemon。示例配置默认启用四类 BPF 模块，Memory 可按需开启。
+在第一个终端启动正式 daemon。完整示例默认启用四类 BPF 模块和 Memory。旧配置省略 enable_memory 时也会开启，需关闭请显式设为 false。
 
 ```bash
 sudo ./build/kylinrcad --config config/kylinrca.conf.example
