@@ -2,6 +2,7 @@
 #include "syscall/report.h"
 
 #include <chrono>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -41,7 +42,8 @@ DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, u
 }
 
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
-                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports)
+                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports,
+                    void (*prepare_report)(std::size_t))
 {
     const auto& common = settings.common;
     SyscallAnalyzer syscall_totals;
@@ -76,7 +78,13 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                           cpu_window, cpu_analysis, lock_analysis,
                           make_io_snapshot(common.enable_io, io_analysis, io_health),
                           memory_analysis.snapshot(), syscall_diagnosis));
-        reports << "{\"type\":\"daemon_report\",\"data\":" << published->report_json << "}\n" << std::flush;
+        constexpr char prefix[] = "{\"type\":\"daemon_report\",\"data\":";
+        constexpr char suffix[] = "}\n";
+        if (prepare_report)
+            prepare_report(sizeof(prefix) - 1 + published->report_json.size() + sizeof(suffix) - 1);
+        reports << prefix << published->report_json << suffix << std::flush;
+        if (prepare_report && !reports)
+            throw std::runtime_error("Cannot write diagnoses.ndjson");
     };
 
     while (auto message = queue.wait_pop()) {

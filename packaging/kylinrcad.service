@@ -16,7 +16,10 @@ ExecStart=/usr/local/sbin/kylinrcad --bpf-dir /usr/local/lib/kylinrca/bpf \
     --cpu-config /etc/kylinrca/cpu.conf --lock-config /etc/kylinrca/lock.conf \
     --io-config /etc/kylinrca/io.conf --memory-config /etc/kylinrca/memory.conf \
     --syscall-config /etc/kylinrca/syscall.conf
+# 仅将本服务的运行日志交给独立命名空间，标准输出仍直接追加诊断文件。
+LogNamespace=kylinrca
 StandardError=journal
+Environment=KYLINRCA_DIAGNOSES_PATH=/var/log/kylinrca/diagnoses.ndjson
 StandardOutput=append:/var/log/kylinrca/diagnoses.ndjson
 KillSignal=SIGTERM
 TimeoutStopSec=15s

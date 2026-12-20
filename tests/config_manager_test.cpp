@@ -34,7 +34,7 @@ void check_examples(const std::filesystem::path& directory)
     const auto common = kylinrca::ConfigManager::load((directory / "kylinrca.conf.example").string());
     require(common.log_level == kylinrca::LogLevel::Info && common.window_ms == 1000 &&
             common.socket_path == "/run/kylinrca/kylinrca.sock" && common.enable_syscall &&
-            common.enable_cpu && common.enable_lock && common.enable_io && !common.enable_memory,
+            common.enable_cpu && common.enable_lock && common.enable_io && common.enable_memory,
             "bad common example");
 
     const auto memory = kylinrca::ConfigManager::load((directory / "memory-only.conf.example").string());
@@ -62,7 +62,33 @@ int main(int argc, char** argv)
         require(defaults.log_level == LogLevel::Info && defaults.window_ms == 1000 &&
                 defaults.socket_path == "/run/kylinrca/kylinrca.sock" &&
                 defaults.enable_syscall && defaults.enable_cpu &&
-                defaults.enable_lock && defaults.enable_io, "bad defaults");
+                defaults.enable_lock && defaults.enable_io && defaults.enable_memory, "bad defaults");
+
+        // 旧配置省略 Memory 时继承新版默认值，显式关闭仍然生效。
+        std::istringstream legacy("window_ms=2000\n");
+        std::istringstream disabled("enable_memory=false\n");
+        require(ConfigManager::parse(legacy).enable_memory &&
+                !ConfigManager::parse(disabled).enable_memory, "memory upgrade defaults");
+
+        require(!defaults.embedded && defaults.resource_interval_ms == 5000, "legacy defaults");
+        std::istringstream full("profile=full"), embedded("profile=embedded");
+        const auto standard = ConfigManager::parse(full);
+        const auto compact = ConfigManager::parse(embedded);
+        require(!standard.embedded && standard.window_ms == 1000 && standard.resource_interval_ms == 5000,
+                "full defaults");
+        require(compact.embedded && compact.window_ms == 2000 && compact.resource_interval_ms == 10000,
+                "embedded defaults");
+        for (const auto* text : {"window_ms=501\nresource_interval_ms=1000\nprofile=embedded",
+                                 "profile=embedded\nresource_interval_ms=1000\nwindow_ms=501"}) {
+            std::istringstream fields(text);
+            const auto custom = ConfigManager::parse(fields);
+            require(custom.embedded && custom.window_ms == 501 && custom.resource_interval_ms == 1000,
+                    "profile override");
+        }
+        rejects("profile=tiny", "profile");
+        rejects("profile=full\nprofile=embedded", "duplicate key");
+        for (const auto* value : {"999", "60001", "1000ms", "4294967296"})
+            rejects(std::string("resource_interval_ms=") + value, "resource_interval_ms");
 
         // 同时覆盖注释、空行、首尾空白、CRLF，以及末行没有换行的情况。
         std::istringstream valid(

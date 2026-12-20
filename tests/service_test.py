@@ -33,6 +33,14 @@ class ServiceTest(unittest.TestCase):
     def test_install_update_uninstall(self):
         """核对产物、权限和初始开关，重装和卸载均须保留用户配置、额外探针和目录内的其他文件。"""
         self.manage("install", BUILD)
+        policy = self.root / "etc/systemd/journald@kylinrca.conf"
+        self.assertEqual(policy.read_bytes(), (SCRIPT.parents[1] / "packaging" / policy.name).read_bytes())
+        unit = self.root / "etc/systemd/system/kylinrcad.service"
+        self.assertIn("LogNamespace=kylinrca", unit.read_text().splitlines())
+        target = "/var/log/kylinrca/diagnoses.ndjson"
+        self.assertIn("StandardOutput=append:" + target, unit.read_text().splitlines())
+        self.assertIn("Environment=KYLINRCA_DIAGNOSES_PATH=" + target, unit.read_text().splitlines())
+        self.assertIn("enable_memory=true", self.config.read_text().splitlines())
         expected = {"cpu.bpf.o", "syscall.bpf.o"}
         if not CORE:
             expected.update(("io.bpf.o", "lock.bpf.o"))
@@ -56,6 +64,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(reports.read_text(), "{}")
         self.assertFalse(self.daemon.exists())
         self.assertFalse((self.root / "etc/systemd/system/kylinrcad.service").exists())
+        self.assertFalse(policy.exists())
         self.assertEqual(list(self.probes.iterdir()), [other])
         self.assertEqual(self.config.read_text(), custom)
 
