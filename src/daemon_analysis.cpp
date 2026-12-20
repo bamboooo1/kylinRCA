@@ -218,6 +218,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             auto& tick = std::get<AnalysisTick>(*message);
             if (tick.cpu && !tick.cpu_due_ns) tick.cpu_due_ns = tick.cpu->timestamp_ns;
             if (tick.memory && !tick.memory_due_ns) tick.memory_due_ns = tick.memory->timestamp_ns;
+            progress.queue_dropped = tick.queue_dropped;
             const auto now = std::chrono::steady_clock::now();
             if (common.enable_syscall && now >= next_syscall_cleanup) {
                 syscall_totals.cleanup_exited_processes(60s);

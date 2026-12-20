@@ -20,7 +20,10 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 | 字段 | 默认 | 规则 |
 | --- | --- | --- |
 | `profile` | `full` | 仅接受 `full`、`embedded`，不改变构建能力或模块开关 |
-| `resource_interval_ms` | 5000 | 整数 1000 到 60000 ms，资源线程使用的独立周期，实际采样依赖 #64 |
+| `event_queue_capacity` | 16384 | 普通事件上限，1 到 65536 条，embedded 默认 4096。重启生效 |
+| `enable_resource_monitor` | false | true 时启动本进程资源采样线程 |
+| `resource_interval_ms` | 5000 | 1000 到 60000 ms，embedded 默认 10000 |
+| `resource_output_path` | `/var/log/kylinrca/resources.ndjson` | 独立普通文件的绝对路径，父目录须存在且可写 |
 | `log_level` | `info` | `debug`、`info`、`warn` 或 `error` |
 | `socket_path` | `/run/kylinrca/kylinrca.sock` | 有效且能装入 Unix Socket 地址的绝对路径 |
 | `window_ms` | 1000 | 整数 1 到 60000，控制五模块统一结算和快照发布 |
@@ -28,14 +31,14 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 | `enable_memory` | `true` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
 
 先选预设，再应用显式字段，文件行序和命令行选项顺序均不影响覆盖。省略 profile 保留原行为。
-embedded 只把公共窗口改为 2000 ms、资源周期改为 10000 ms、Lock 起点表改为 4096 条。
+embedded 将公共窗口设为 2000 ms、资源周期设为 10000 ms，Lock 起点表和普通事件队列分别设为 4096 条。
 正式配置已有的 `window_ms=1000` 仍会生效，验证预设时需要注释该行。
 升级注意：旧配置省略 enable_memory 时，Memory 从默认关闭变为开启，会定期扫描 procfs。显式写 enable_memory=false 仍关闭。安装器保留已有配置，旧示例中的 false 不会自动改为 true。
 
 公共窗口看 `status.data.completed_windows`。Memory 独立采样时不额外发布快照，
 可在封窗后查看 `report.data.memory.sample_count` 和 `status.data.memory.sample.end_ns`。
 资源周期可在 debug 启动日志核对，
-等 #64 提供资源记录后再比较相邻记录的单调时间。当前没有启动资源线程或生成资源文件。
+启用后比较同一运行实例相邻记录的 `monotonic_ns`。
 
 所有整数均使用十进制，正 uint32 为 1 到 4294967295。百分比默认范围为 0 到 100。
 非法配置退出 2，修正报错文件和字段后手动重启。模块关闭也会校验显式传入的文件。
@@ -111,6 +114,151 @@ OOM 可用率阈值须低于普通触发线，普通触发线须低于恢复线�
 
 属于不同窗口的样本不会共同触发失败率告警。累计统计仍能在 `report.data.syscall.processes` 查询。
 
+## 事件队列与过载
+
+`event_queue_capacity` 仅限制 daemon 中等待出队的四类普通事件总条数。满时拒收新事件，保留已接收记录及其与 tick 的顺序。
+普通 tick 另有 8 个槽，全部占用时主线程等待 worker 释放槽位，可能使内核 RingBuffer 更早填满。
+停机用的唯一 final tick 额外占一个槽。峰值最多为普通容量加 9。
+容量按条数计算；tick 携带的动态采样数据、worker 已取走的暂存记录、分析器和内核 Map 另占内存。
+
+`status` 和 `report` 的 `queue_dropped` 记录截至该 tick 入队时累计因队列满而拒绝的普通事件数。
+相邻报告计数增加说明期间证据有缺失，可能漏报或影响阈值判断。停机时累计值非零会输出一条告警。
+监控关闭时仍限制容量并记录丢弃。原始采集专项和离线回放保留完整输入。
+
+## daemon 自身资源采样
+
+在公共配置中启用并重启。启动时以追加模式打开输出，拒绝末级符号链接和与标准输出、标准错误重合的文件。
+打开失败记录 resource 错误并退出 1。运行中写失败时记录错误并结束采样线程，业务继续运行。
+资源文件独立于诊断和 journal，长稳测试前检查可用空间。第一条立即采集，后续按单调时钟等待。
+停机时允许正在执行的采样收尾，回收后停止写入。监控开关不改变业务 tick。
+
+| 字段 | 单位与计算方法 |
+| --- | --- |
+| `pid`、`started_ns` | 与 status 一致的进程号、daemon 启动单调时间。按此组合分组，跨重启重新建基线 |
+| `unix_ms`、`monotonic_ns` | Unix 毫秒用于对齐日志，单调纳秒用于计算实际间隔。时间间隔异常变大可提示采样中断 |
+| `cpu_percent` | 进程 utime 和 stime 增量之和除以 CLK_TCK、实际采样秒数，再乘 100。单核满载为 100，多线程可超过 100 |
+| `rss_kib`、`threads` | /proc/self/status 的 VmRSS 和 Threads，内核 kB 按 KiB 记录，除以 1024 得 MiB |
+| `fd_count` | 枚举 /proc/self/fd，扣除枚举目录自身。其他线程临时打开的文件也会计入 |
+| `snapshot_id`、`snapshot_ns` | 同一份 status 的快照编号和 updated_ns。仅在公共窗口或尾窗结算时更新 |
+| `events_per_sec` | syscall、cpu、lock、io 各自的 processed_events 增量除以快照时间差（秒），单位为 worker 消费条数/秒。模块开关查 status，Memory 使用定时采样 |
+
+队列与发布时间字段（2026-12-20 新增）如下。
+
+| 字段 | 单位与计算方法 |
+| --- | --- |
+| `published_ns` | 快照交换时的单调纳秒，减去 `snapshot_ns` 可估算从窗口结束到发布的延迟，包含排队、分析及序列化 |
+| `queue_sampled_ns` | 在队列互斥锁内读取统计的单调纳秒，队列和业务快照独立取样 |
+| `pending_depth`、`pending_peak`、`pending_dropped` | 最近业务快照中的跨窗暂存条数、峰值、累计拒收数，三类完成事件共用 65536 条限额，与入口队列分开统计 |
+| `queue_depth`、`queue_peak_depth`、`queued_ticks` | 当前总消息数、本次进程运行期间的总消息峰值、当前排队的 tick 数 |
+| `total_enqueued`、`total_dequeued`、`queue_dropped` | 普通事件累计成功入队、累计出队、容量拒收数。前两项之差等于当前总深度减去排队 tick 数 |
+| `enqueue_rate`、`dequeue_rate` | 相邻队列计数增量除以队列实际取数间隔秒数，首样为 null。即使业务快照重复也可计算 |
+
+2026-12-20 在 WSL2 Ubuntu x86_64 完整构建中将普通容量设为 1，公共窗口 250 ms，资源周期 1000 ms。
+四探针运行期间分三批各调用 20000 次 stat，最后一个资源样本入队和出队均为 8544，当前深度 0，
+含 tick 的峰值 2，队列拒收 51754。停机排空后累计拒收 51877，18 条报告含唯一 final，SIGTERM 至退出约 568 ms。
+这是刻意触发过载的短测。运行 `ctest --test-dir build-w64 -R 'daemon_pipeline|resource_rates|resource_monitor' -V`
+可用固定输入复核队列满、时间差和停机行为。
+
+#### 队列容量与退出边界
+
+2026-12-20 在 WSL2 Ubuntu 的 Debug 构建中短测，RSS 取自 /proc/self/status，单位 KiB。
+本地复测脚本和输出位于 build-w64 下，构建目录不随仓库提交。
+
+- pressure.cpp 链接正式队列，容量 4096，无消费者。填满后及投递 50 万、100 万次时 RSS 均为 5848，
+  累计拒收 995904 条。再加入 8 条各含 32768 项进程 RSS 的模拟 Tick 后为 9984，排空后为 5856。
+- 合入 #70 之前，pending.cpp 调用当时的 analyze_events，暂不发 Tick，注入时间戳超出当前窗口的模拟 I/O。
+  每 65536 条等队列清空再读数。累计 0 至 262144 条时 RSS 依次为 4524、10552、14648、18744、22840。
+  #70 已将跨窗暂存限制为 65536 条，以上是旧版本对照。实验刻意不投递 Tick，说明队列限额无法约束暂存向量、分析器和采样数据的总内存，不能据此推断泄漏。
+- slow.py 仅开 Memory，公共窗口 2 ms，stdout 管道容量 4096 字节，读端每 80 ms 最多取 512 字节。
+  连续四个每秒样本均有 8 条排队 Tick，快照编号从 48 推进至 163。SIGTERM 后约 315 ms 退出，173 行中只有一行 final。
+- pressure.py 使用 10 ms 窗口，填满 8 个 Tick 后发 SIGTERM，继续暂停读取 250、1000、2000 ms，
+  退出分别耗时 267、1060、2064 ms，三次均有唯一 final。管道模拟慢输出，不代表磁盘延迟。
+  写操作一直阻塞时，尾窗预留槽无法保证及时停机。服务 15 秒超时强杀可能丢尾窗。
+  #65 需同时观察 RSS、queued_ticks、snapshot_id、丢弃数、磁盘空间和退出耗时。
+
+以下为新增队列字段前 WSL2 Ubuntu x86_64 四探针短测的两行原始记录，公共窗口 250 ms，资源周期 1000 ms。
+首行缺基线，第二行有新快照但 Lock 和 I/O 计数未增加。
+
+```json
+{"pid":22598,"started_ns":845611412880,"monotonic_ns":845778209581,"unix_ms":1797593850860,"snapshot_id":0,"snapshot_ns":845611412880,"cpu_percent":null,"cpu_percent_reason":"no_baseline","rss_kib":9016,"threads":4,"fd_count":67,"events_per_sec":{"syscall":null,"syscall_reason":"no_baseline","cpu":null,"cpu_reason":"no_baseline","lock":null,"lock_reason":"no_baseline","io":null,"io_reason":"no_baseline"}}
+{"pid":22598,"started_ns":845611412880,"monotonic_ns":846778238779,"unix_ms":1797593851860,"snapshot_id":4,"snapshot_ns":846534596378,"cpu_percent":0,"rss_kib":9120,"threads":4,"fd_count":67,"events_per_sec":{"syscall":25.9969984862099,"cpu":21.664165405175,"lock":0,"io":0}}
+```
+
+失败字段写 null 并附原因。例如模拟 stat 读取失败得到 `{"cpu_percent":null,"cpu_percent_reason":"read_failed"}`，
+下一次成功读取建立新基线，再下一次才有百分比。缺字段或格式错误用 missing、invalid。
+重复快照用 repeated_snapshot，计数回退用 counter_reset，时间差异常用 invalid_time，
+进程变化用 new_process，CPU 时钟参数无效用 invalid_stat。单项失败仍保留可用读数。
+
+### 资源采样复测与调试
+
+```bash
+cmake -S . -B build-w64 -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-w64 -j4
+ctest --test-dir build-w64 -R 'resource_rates|resource_monitor|daemon_integration' -V
+```
+
+2026-12-18 在 WSL2 Ubuntu 上运行正式 daemon，仅开 Memory，公共窗口 200 ms。
+`resource_monitor` 将 Memory 周期设为 1500 ms，错开 FD 对照时刻。关闭和开启监控各运行约 2.25 秒，
+均推进 11 个公共窗口，CLI 可查询，停机各输出一条最终报告。PID 21237 采得 5764 KiB、4 线程、6 FD，
+稍后读取同 PID 的 procfs 得 5772 KiB、4 线程、6 FD，读数时刻相差约 0.25 秒。
+60 秒周期下 SIGINT 到检测退出约 114 ms。原始记录见本地 `build-w64/Testing/Temporary/LastTest.log`。
+
+### 资源采样线程停机复现
+
+主线程在 Socket 就绪后构造 ResourceSampler，调用 start() 打开文件并创建线程。
+stop() 合并停止和回收两个步骤，先在锁内置 stopping_，解锁后 notify_one()，再 join()，最后关闭文件。
+主线程先停止接待，再调用 stop()，返回后才解除探针挂载并排空事件。析构时重复调用 stop() 安全。
+队列、快照、配置和日志均存活到 join 返回。通知不能中断正在执行的系统调用，永久阻塞的 I/O 没有退出时限保证。
+
+使用上述 Debug 构建，在仓库根目录执行。每个场景单独启动 GDB，使用新的临时目录。仅启用 Memory，
+不需要 root。下列行号对应本次提交，代码变更后按语句定位。
+
+```bash
+dir=$(mktemp -d)
+cat > "$dir/daemon.conf" <<EOF
+socket_path=$dir/daemon.sock
+window_ms=200
+enable_syscall=false
+enable_cpu=false
+enable_lock=false
+enable_io=false
+enable_memory=true
+enable_resource_monitor=true
+resource_interval_ms=60000
+resource_output_path=$dir/resources.ndjson
+EOF
+gdb -q -nx --args build-w64/kylinrcad --config "$dir/daemon.conf"
+```
+
+```gdb
+set non-stop on
+handle SIGTERM nostop noprint pass
+break src/resource_sampler.cpp:156
+break src/resource_sampler.cpp:158
+# 仅在读取中停机时加下面这个断点，等待场景跳过
+break src/cpu/collector.cpp:41
+run &
+```
+
+等待场景在 Ready 后等一秒，让首条写完。读取场景等采样线程停在读取进程 stat 的 getline 处。
+随后在 GDB 执行以下命令，只向当前调试的子进程发信号。
+
+```gdb
+python import os,signal; os.kill(gdb.selected_inferior().pid,signal.SIGTERM)
+```
+
+主线程停在 notify_one 前时，info threads 确认线程编号。以下为 WSL2 Ubuntu x86_64 本次实测，
+主线程 1，资源线程 3。切到线程 1 执行 p stopping_，两次均为 true，接待线程均已退出。
+
+- 等待中（PID 169717）：切到线程 3，执行 interrupt 后用 bt 14 确认 wait_until。
+  先执行 continue & 恢复线程 3，再切到线程 1 执行 continue & 发出通知。
+- 读取中（PID 169701）：线程 3 已停在 read_task_cpu_stat，调用栈可追到 ResourceSampler::run。
+  只在线程 1 执行 continue &，稍后 interrupt 和 bt 8 可见主线程等待 std::thread::join。
+  恢复线程 1，再切到线程 3 执行 continue &，当次读取和写入完成后，停止谓词阻止下一次定时等待。
+- 两次均在 close(fd_) 前用 info threads 确认资源线程已退出，仅剩主线程和 worker。
+  切回线程 1 执行 continue &，均正常退出，资源文件各一行，stdout 各有唯一 final，Socket 路径均已清理。
+  断点实验用于核对顺序，停机时延用不带调试器的 resource_monitor 测量。
+
 ## 运行日志与诊断
 
 Logger 按 debug、info、warn、error 从低到高过滤，保留最低等级及以上。日志含时间、等级和模块，
@@ -138,6 +286,7 @@ daemon 启动和每次输出前核对追加模式、设备号和 inode。路径�
 最多保留 .1 至 .7，.1 最新。正常预算为 8 × 8 MiB，独立于 journal。
 单条超大报告保持完整，升级前的大文件也会整体归档，实际占用可超预算。不要再对同一文件运行外部轮转。
 多次改名不具备事务性，磁盘故障或强杀可能留下不完整的归档序列或末行。输出故障记录到 stderr 并以 1 退出。
+资源采样的 resources.ndjson 另计，#65 运行前仍需为它预留空间。
 
 用 ctest --test-dir build-w64 -R 'diagnoses_rotation|service_installation' -V 复核安装、归档淘汰、
 权限、重启追加和故障退出。长稳验收还需核对实际服务的活动文件、七份归档、逐行 JSON 及重启后的新报告。

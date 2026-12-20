@@ -16,6 +16,9 @@ struct MemoryReading {
     uint64_t value = 0;
 };
 
+// Memory 扫描和资源线程共用 status 解析。传入线程数指针时继续读取 Threads，缺失字段单独标记。
+MemoryReading read_process_rss(const std::filesystem::path& path, MemoryReading* threads = nullptr);
+
 struct ProcessRss {
     uint32_t pid;
     uint64_t rss_kib;

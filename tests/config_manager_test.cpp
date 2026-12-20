@@ -70,6 +70,19 @@ int main(int argc, char** argv)
         require(ConfigManager::parse(legacy).enable_memory &&
                 !ConfigManager::parse(disabled).enable_memory, "memory upgrade defaults");
 
+        std::istringstream small("profile=embedded");
+        std::istringstream custom_queue("event_queue_capacity=1\nprofile=embedded");
+        require(defaults.event_queue_capacity == 16384 &&
+                ConfigManager::parse(small).event_queue_capacity == 4096 &&
+                ConfigManager::parse(custom_queue).event_queue_capacity == 1, "queue capacity");
+        rejects("event_queue_capacity=0", "event_queue_capacity");
+        rejects("event_queue_capacity=65537", "event_queue_capacity");
+        require(!defaults.enable_resource_monitor &&
+                defaults.resource_output_path == "/var/log/kylinrca/resources.ndjson", "resource defaults");
+        rejects("enable_resource_monitor=yes", "enable_resource_monitor");
+        rejects("resource_output_path=/var/log/kylinrca/diagnoses.ndjson.1", "resource_output_path");
+        rejects("resource_output_path=relative", "resource_output_path");
+        rejects("resource_output_path=/var/log/kylinrca/diagnoses.ndjson", "resource_output_path");
         require(!defaults.embedded && defaults.resource_interval_ms == 5000, "legacy defaults");
         std::istringstream full("profile=full"), embedded("profile=embedded");
         const auto standard = ConfigManager::parse(full);

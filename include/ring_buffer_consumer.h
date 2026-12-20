@@ -17,7 +17,7 @@ public:
     int poll(int timeout_ms);
     // 在定时消息入队前或停止探针后消费现有事件，不等待；返回处理条数或负错误码。
     int drain();
-    // 原始事件验收在轮询线程上读取被公共协议校验拒收的累计条数。
+    // 原始事件验收在轮询线程上读取因协议错误或队列满而拒收的累计条数，队列单独统计容量丢失。
     uint64_t rejected() const { return rejected_; }
 
 private:

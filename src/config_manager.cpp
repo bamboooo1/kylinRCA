@@ -73,6 +73,7 @@ AppConfig ConfigManager::parse(std::istream& input)
             candidate.embedded = true;
             candidate.window_ms = 2000;
             candidate.resource_interval_ms = 10000;
+            candidate.event_queue_capacity = 4096;
         } else if (field.value != "full") {
             fail(field.line, "profile must be full/embedded");
         }
@@ -80,7 +81,17 @@ AppConfig ConfigManager::parse(std::istream& input)
     for (const auto& field : fields) {
         const auto& [key, value, line] = field;
         if (key == "profile") continue;
-        if (key == "resource_interval_ms") {
+        if (key == "event_queue_capacity") {
+            candidate.event_queue_capacity = module_config::integer(field, 1, 65536);
+        } else if (key == "enable_resource_monitor") {
+            candidate.enable_resource_monitor = parse_bool(field);
+        } else if (key == "resource_output_path") {
+            if (value.front() != '/' || value.find('\0') != std::string::npos ||
+                value == "/var/log/kylinrca/diagnoses.ndjson" ||
+                value.rfind("/var/log/kylinrca/diagnoses.ndjson.", 0) == 0)
+                fail(line, "resource_output_path must be an absolute path separate from diagnoses");
+            candidate.resource_output_path = value;
+        } else if (key == "resource_interval_ms") {
             candidate.resource_interval_ms = module_config::integer(field, 1000, 60000);
         } else if (key == "log_level") {
             candidate.log_level = parse_level(value, line);

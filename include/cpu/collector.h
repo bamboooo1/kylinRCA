@@ -3,6 +3,7 @@
 
 #include "bpf_abi/cpu.h"
 
+#include <ctime>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -144,8 +145,14 @@ bool configure_cpu_namespace(bpf_object* object);
 // 供原始事件专项在解除挂载后检查各项累计计数，读取或 Map 规格不符时返回 false。
 bool read_cpu_probe_stats(bpf_object* object, std::array<uint64_t, CPU_STAT_MAX>& stats);
 
-/* 采集器和主线程共享单调时钟口径，返回纳秒；取时失败返回 0。 */
-std::uint64_t cpu_monotonic_ns();
+/* 采集器、队列和快照发布共用单调时钟，返回纳秒；取时失败返回 0。 */
+inline uint64_t cpu_monotonic_ns()
+{
+    timespec now {};
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + now.tv_nsec;
+}
 
 // 采集器和采样测试读取 /proc/stat 的系统累计时间，读取或解析失败返回 false。
 bool read_system_cpu_stat(CpuStatSample& sample);
