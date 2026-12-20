@@ -2,6 +2,16 @@
 # 支持空行和整行 # 注释，不支持行尾注释、引号、分节、环境变量展开和重复键。
 # 省略字段使用默认值；显式指定却打不开的文件会报错。
 
+# profile 可选 full 或 embedded。显式字段优先，使用 embedded 的 2000 ms 窗口时需注释下面的 window_ms。
+# profile=full
+# 普通事件队列容量 1..65536 条，full 默认 16384，embedded 默认 4096。满时丢弃新事件。
+# event_queue_capacity=16384
+# 监控本进程，首次立即采样。输出目录须已存在且可写，资源文件独立追加。
+enable_resource_monitor=false
+# resource_output_path=/var/log/kylinrca/resources.ndjson
+# 资源周期 1000..60000 ms，省略时 full 为 5000，embedded 为 10000。
+# resource_interval_ms=5000
+
 # 最低日志等级：debug/info/warn/error。
 log_level=info
 
@@ -17,8 +27,8 @@ enable_cpu=true
 enable_lock=true
 # I/O 已接入统一 daemon。
 enable_io=true
-# 按需开启基于 procfs 的 Memory。
-enable_memory=false
+# Memory 默认开启，通过 procfs 采样。需要维持旧版关闭行为时显式设为 false。
+enable_memory=true
 
 # 模块专用参数分别传入，省略时保留已有默认值：
 # --cpu-config config/cpu.conf.example

@@ -7,6 +7,21 @@ import threading
 import time
 
 
+MODULES = ("cpu", "syscall", "memory", "lock", "io")
+
+
+def write_rules(path, settings):
+    """把场景专用参数写入独立配置文件，供本轮 daemon 读取和归档。"""
+    path.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
+
+
+def write_case_config(path, enabled, **settings):
+    """显式写全五个模块开关，避免产品默认值改变验收范围。返回预期的 status.modules。"""
+    modules = {name: name in enabled for name in MODULES}
+    write_rules(path, {**settings, **{f"enable_{name}": str(on).lower() for name, on in modules.items()}})
+    return modules
+
+
 def run(args):
     """执行外部命令并返回文本；命令失败或超时则抛出异常。"""
     return subprocess.run(args, check=True, text=True, capture_output=True,
@@ -87,7 +102,10 @@ def read_daemon_reports(path):
                 raise json.JSONDecodeError("报告缺少行尾换行符", line, len(line))
             row = json.loads(line)
             require(row["type"] == "daemon_report", "unexpected daemon stdout record")
-            reports.append(row["data"])
+            report = row["data"]
+            require(report["pending_events"]["capacity_drops"] == 0,
+                    f"快照 {report['snapshot_id']} 检测到跨窗暂存容量不足，见 {path}")
+            reports.append(report)
     return reports
 
 

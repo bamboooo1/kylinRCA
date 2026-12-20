@@ -89,6 +89,71 @@ void check_queue()
     require(woke_without_message);
 }
 
+// 用两条普通事件填满队列，检查满额后的拒收、旧消息顺序和各 tick 对应的丢弃计数。
+void check_queue_overload()
+{
+    EventQueue queue(2);
+    const auto io = make_io_event(second_ns + 1);
+    require(queue.push_record(&io, sizeof(io)));
+    require(queue.push(AnalysisTick{2 * second_ns, {}, {}}));
+    require(queue.push(make_io_event(2 * second_ns + 1)));
+    require(!queue.push_record(&io, sizeof(io)));
+    require(!queue.push_record(nullptr, sizeof(io)));
+    require(queue.push(AnalysisTick{3 * second_ns, {}, {}, true}));
+    const auto full = queue.stats();
+    require(full.depth == 4 && full.peak_depth == 4 && full.ticks == 2);
+    require(full.enqueued == 2 && full.dequeued == 0 && full.dropped == 1);
+    queue.close();
+    require(!queue.push(io));
+    require(std::get<kylinrca_io_event>(queue.wait_pop().value()).header.timestamp_ns == second_ns + 1);
+    require(std::get<AnalysisTick>(queue.wait_pop().value()).queue_dropped == 0);
+    require(std::get<kylinrca_io_event>(queue.wait_pop().value()).header.timestamp_ns == 2 * second_ns + 1);
+    const auto last = std::get<AnalysisTick>(queue.wait_pop().value());
+    require(last.final && last.queue_dropped == 1 && !queue.wait_pop());
+    const auto empty = queue.stats();
+    require(!empty.depth && !empty.ticks && empty.dequeued == 2 && empty.peak_depth == 4);
+
+    // 用九条普通 tick 覆盖生产者等待、消费者归还槽位以及关闭后排空。
+    EventQueue ticks(1);
+    for (unsigned i = 1; i <= 8; ++i)
+        require(ticks.push(AnalysisTick{i, {}, {}}));
+    std::thread producer([&] {
+        ticks.push(AnalysisTick{9, {}, {}});
+        ticks.close();
+    });
+    std::vector<uint64_t> times;
+    while (auto item = ticks.wait_pop())
+        times.push_back(std::get<AnalysisTick>(*item).timestamp_ns);
+    producer.join();
+    require(times.size() == 9 && ticks.stats().peak_depth == 8);
+    for (unsigned i = 0; i < times.size(); ++i) require(times[i] == i + 1);
+
+    // 普通 tick 的八个槽全部占用时，唯一尾窗仍可入队，正式分析循环负责排空和发布。
+    EventQueue backlog(1);
+    require(backlog.push(io));
+    for (int i = 0; i < 10000; ++i) require(!backlog.push(io));
+    for (unsigned i = 2; i <= 9; ++i)
+        require(backlog.push(AnalysisTick{i * second_ns, {}, {}}));
+    require(backlog.push(AnalysisTick{10 * second_ns, {}, {}, true}));
+    require(backlog.stats().peak_depth == 10);
+    backlog.close();
+    DaemonAnalysisSettings settings;
+    SnapshotStore snapshots(initial_daemon_snapshot(settings, second_ns));
+    std::ostringstream reports;
+    analyze_events(backlog, settings, second_ns, snapshots, reports);
+    const auto result = snapshots.read();
+    // 从第 1 秒到第 10 秒恰好九个整窗，最终 tick 结算第九窗，不再追加空尾窗。
+    require(result->progress.completed_windows == 9 && result->progress.complete &&
+            result->progress.snapshot_id == 9 && result->progress.io_events == 1);
+    require(result->progress.final && result->progress.queue_dropped == 10000);
+    require(result->status_json.find("\"queue_dropped\":10000") != std::string::npos);
+    require(result->report_json.find("\"queue_dropped\":10000") != std::string::npos);
+    const auto text = reports.str();
+    const auto final = text.find("\"final\":true");
+    require(final != std::string::npos && text.find("\"final\":true", final + 1) == std::string::npos);
+    require(!backlog.stats().depth);
+}
+
 // 连续注入五类达标数据，再按场景推进正常窗或丢失 CPU/I/O 采样，验证告警生命周期。
 void queue_unified_case(EventQueue& queue, const std::string& phase, const IoProbeHealth& health)
 {
@@ -252,6 +317,79 @@ void queue_delayed(EventQueue& queue, DaemonAnalysisSettings& settings, bool exa
     queue.push(AnalysisTick{17 * second_ns + 1, std::nullopt, std::nullopt, true});
 }
 
+// 在截止点前 1ns 和截止点各完成一次调用，后者同时有 Lock 和 I/O 完成。
+// 分别覆盖整窗边界停机、普通尾窗停机，检查相同时间戳只结算一次。
+void queue_cutoff(EventQueue& queue, bool exact)
+{
+    const auto cutoff = exact ? 2 * second_ns : second_ns + 500'000'000;
+    syscall_event call{};
+    call.header.pid = 123;
+    call.syscall_id = SYS_write;
+    call.duration_ns = 10;
+    call.header.timestamp_ns = cutoff - call.duration_ns - 1;
+    queue.push(call);
+    ++call.header.timestamp_ns;
+    queue.push(call);
+    kylinrca_lock_event wait{};
+    wait.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_LOCK, sizeof(wait), cutoff, 123, 124};
+    wait.lock_addr = 0xabc;
+    wait.duration_ns = 2'000'000;
+    wait.futex_op = FUTEX_WAIT;
+    queue.push(wait);
+    queue.push(make_io_event(cutoff));
+    queue.push(AnalysisTick{cutoff, std::nullopt, IoProbeHealth{}, true});
+}
+
+// 先触发两类告警，再跨过空窗。最后分别模拟停机、读取失败或两次有效恢复。
+void queue_sampling_gap(EventQueue& queue, DaemonAnalysisSettings& settings, const std::string& phase)
+{
+    using State = MemoryReadingState;
+    settings.common.enable_memory = true;
+    settings.cpu_interval_ms = settings.memory.sample_interval_ms = 2000;
+    settings.cpu.alert_consecutive_samples = settings.memory.trigger_samples = 1;
+    settings.cpu.recovery_consecutive_samples = settings.memory.recovery_samples = 2;
+    for (uint64_t end = 3; end <= 7; end += 2) {
+        AnalysisTick tick{};
+        tick.timestamp_ns = tick.cpu_due_ns = end * second_ns;
+        tick.memory = MemorySample{tick.timestamp_ns, {State::valid, 1000}, {State::valid, end == 3 ? 50U : 500U},
+                                   {State::valid, 0}, {State::valid, 0}, {}};
+        if (phase == "gap_failure" && end == 5) {
+            tick.memory->mem_available_kib = {State::read_failed};
+            queue.push(std::move(tick));
+            return;
+        }
+        auto& cpu = tick.cpu.emplace();
+        cpu.window_start_ns = (end - 2) * second_ns;
+        cpu.timestamp_ns = tick.timestamp_ns;
+        cpu.system_usage_percent = end == 3 ? 95 : 5;
+        queue.push(std::move(tick));
+        if (end == 7) return;
+        queue.push(AnalysisTick{(end + 1) * second_ns, std::nullopt, std::nullopt, false});
+        if (phase == "gap_final") {
+            queue.push(AnalysisTick{4 * second_ns + 1, std::nullopt, std::nullopt, true});
+            return;
+        }
+    }
+}
+
+// 把两个未来窗口合计填满。满载时仍接收当前窗事件，推进一窗释放空间后又能暂存。
+void queue_pending_limit(EventQueue& queue)
+{
+    syscall_event call{};
+    call.header.pid = 123;
+    call.syscall_id = SYS_write;
+    for (std::size_t i = 0; i < PendingEvents::capacity; ++i) {
+        call.header.timestamp_ns = (2 + i % 2) * second_ns;
+        queue.push(call);
+    }
+    queue.push(make_io_event(4 * second_ns));
+    call.header.timestamp_ns = second_ns + 1;
+    queue.push(call);
+    queue.push(AnalysisTick{2 * second_ns, std::nullopt, std::nullopt, false});
+    queue.push(make_io_event(3 * second_ns));
+    queue.push(AnalysisTick{4 * second_ns, std::nullopt, IoProbeHealth{}, true});
+}
+
 // 回放 WSL 的 200ms 窗口。探针初始化可能到首窗截止后才建立基线，采样期限仍按启动时刻计算。
 void queue_cpu_startup(EventQueue& queue, DaemonAnalysisSettings& settings, uint64_t baseline_ns)
 {
@@ -284,7 +422,7 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
     const bool memory_phase = phase.rfind("memory_", 0) == 0;
     const bool unified_phase = phase.rfind("unified_", 0) == 0;
     settings.common.enable_memory = memory_phase || unified_phase;
-    EventQueue queue;
+    EventQueue queue(0); // 先生成完整场景再启动 worker，离线回放无需等待槽位。
     IoProbeHealth health;
     health.pending = 2;
     if (phase == "disabled") {
@@ -297,6 +435,12 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
         const auto baseline = phase == "cpu_late_start" ? 214'718'171 :
                               phase == "cpu_boundary_start" ? 200'000'000 : 199'999'999;
         queue_cpu_startup(queue, settings, baseline);
+    } else if (phase == "cutoff_exact" || phase == "cutoff_tail") {
+        queue_cutoff(queue, phase == "cutoff_exact");
+    } else if (phase == "gap_final" || phase == "gap_failure" || phase == "gap_recovery") {
+        queue_sampling_gap(queue, settings, phase);
+    } else if (phase == "pending_limit") {
+        queue_pending_limit(queue);
     } else if (phase == "multisample") {
         queue_multisample(queue, settings);
     } else if (phase == "delayed" || phase == "exact_exit") {
@@ -564,6 +708,7 @@ int main(int argc, char** argv)
     try {
         if (std::string(argv[1]) == "--self-test") {
             check_queue();
+            check_queue_overload();
             check_io_windows();
             const auto tail = make_fixture_snapshot("io_tail");
             require(tail.report_json.find("\"window_complete\":false") != std::string::npos);

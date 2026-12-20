@@ -169,7 +169,7 @@ int main(int argc, char** argv)
     }
     const char* path = argc == 2 ? argv[1] : KYLINRCA_SYSCALL_BPF_OBJECT;
     Capture capture;
-    EventQueue queue;
+    EventQueue queue(0); // 原始专项由同一线程先接收再排空，保留全部原始记录。
     BpfProbe probe;
     RingBufferConsumer consumer(queue);
     kylinrca::Logger log;

@@ -37,7 +37,16 @@ int main(int argc, char** argv) {
         rejects<CpuConfig>("sample_interval_ms=60001");
         rejects<CpuConfig>("sample_interval_ms=20\nsample_interval_ms=30");
         const auto cpu_default = CpuConfig::load(argv[1]).analyzer;
-        const auto lock_default = LockConfig::load(argv[2]).analyzer;
+        const auto lock_example = LockConfig::load(argv[2]);
+        const auto lock_default = lock_example.analyzer;
+        require(lock_example.target_pid == 0 && lock_example.capacity(false) == 16384 &&
+                lock_example.capacity(true) == 4096);
+        for (const auto* text : {"target_pid=-1", "target_pid=2147483648", "start_map_entries=1023",
+                                 "start_map_entries=65537", "start_map_entries=4096k"})
+            rejects<LockConfig>(text);
+        std::istringstream probe("target_pid=42\nstart_map_entries=1024");
+        const auto settings = LockConfig::parse(probe);
+        require(settings.target_pid == 42 && settings.capacity(false) == 1024 && settings.capacity(true) == 1024);
         require(cpu_default.high_usage_threshold_percent == 80 &&
                 cpu_default.recovery_threshold_percent == 50 &&
                 cpu_default.runqueue_delay_threshold_ns == 10000000 &&

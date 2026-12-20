@@ -95,10 +95,13 @@ target_link_libraries(kylinrca_socket PUBLIC kylinrca_daemon_analysis
     PRIVATE kylinrca_diagnosis_reporter Threads::Threads)
 
 # 正式采集和查询入口。
+add_library(kylinrca_resource STATIC src/resource_sampler.cpp)
+target_link_libraries(kylinrca_resource PUBLIC kylinrca_daemon_analysis kylinrca_cpu_collector
+    kylinrca_memory_collector kylinrca_logger)
 add_executable(kylinrcad src/kylinrcad.cpp)
-target_link_libraries(kylinrcad PRIVATE
+target_link_libraries(kylinrcad PRIVATE kylinrca_resource
     kylinrca_bpf_capture kylinrca_socket kylinrca_config kylinrca_module_config
-    kylinrca_cpu_collector kylinrca_syscall_collector kylinrca_lock_collector kylinrca_memory_collector)
+    kylinrca_syscall_collector kylinrca_lock_collector)
 target_compile_definitions(kylinrcad PRIVATE KYLINRCA_SYSCALL_BPF_OBJECT="${SYSCALL_BPF_OBJECT}")
 add_dependencies(kylinrcad syscall_bpf)
 add_executable(kylinrca_client src/kylinrca_client.cpp)
@@ -148,6 +151,9 @@ add_test(NAME cpu_runtime_window COMMAND kylinrca_cpu_runtime_smoke)
 add_executable(kylinrca_cpu_proc_test tests/cpu_proc_test.cpp)
 target_link_libraries(kylinrca_cpu_proc_test PRIVATE kylinrca_cpu_collector Threads::Threads)
 add_test(NAME cpu_proc_sampling COMMAND kylinrca_cpu_proc_test)
+add_executable(kylinrca_resource_test tests/resource_test.cpp)
+target_link_libraries(kylinrca_resource_test PRIVATE kylinrca_resource)
+add_test(NAME resource_rates COMMAND kylinrca_resource_test)
 
 add_executable(kylinrca_json_reporter_smoke tests/json_reporter_smoke.cpp)
 target_link_libraries(kylinrca_json_reporter_smoke PRIVATE kylinrca_syscall_analysis)
@@ -216,9 +222,16 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(pi_scenarios_cleanup PROPERTIES TIMEOUT 25)
     add_test(NAME service_installation COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/service_test.py"
         "${CMAKE_CURRENT_BINARY_DIR}" $<IF:$<BOOL:${KYLINRCA_CORE_ONLY}>,ON,OFF>)
+    add_test(NAME diagnoses_rotation COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/diagnoses_test.py"
+        $<TARGET_FILE:kylinrcad>)
+    set_tests_properties(diagnoses_rotation PROPERTIES TIMEOUT 15)
+    add_test(NAME resource_monitor COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_test.py"
+        $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>)
+    set_tests_properties(resource_monitor PROPERTIES TIMEOUT 25)
     add_test(NAME daemon_integration COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/daemon_test.py"
         $<TARGET_FILE:kylinrca_daemon_fixture> $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>)
     set_tests_properties(daemon_integration PROPERTIES TIMEOUT 30)
 else()
     add_test(NAME daemon_pipeline COMMAND kylinrca_daemon_fixture --self-test)
+    set_tests_properties(daemon_pipeline PROPERTIES TIMEOUT 15)
 endif()

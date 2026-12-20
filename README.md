@@ -52,15 +52,29 @@ sudo /usr/local/bin/kylinrca_client status
 sudo python3 scripts/service.py uninstall
 ```
 
+服务的诊断报告由 daemon 按整行轮转，目标每文件 8 MiB，保留 7 份归档。升级时需同时更新服务单元和程序。
+服务的运行日志使用独立的 journal 命名空间，安装环境需支持 `LogNamespace=`。
+用 `sudo journalctl --namespace=kylinrca -u kylinrcad -n 40` 查询。服务启动前的 systemd 错误查
+`sudo journalctl -u kylinrcad`。配置优先级、Lock 过滤、日志保留和重启复测见
+[配置与日志验收](docs/module_configuration.md#运行日志与诊断)。
+
+公共配置 `event_queue_capacity` 限制待处理普通事件条数。满时拒收新事件，
+请在 status 或 report 核对 `queue_dropped`。[过载策略](docs/module_configuration.md#事件队列与过载)
+
+需要观察 daemon 自身开销时，在公共配置中启用 `enable_resource_monitor=true`。
+默认追加到 `/var/log/kylinrca/resources.ndjson`，独立于诊断流。
+[字段、差分口径与复测](docs/module_configuration.md#daemon-自身资源采样)
+
 ## 启动与查询
 
 五个模块按公共 `window_ms` 同时结算。CPU 和 Memory 各自通过模块文件中的
 `sample_interval_ms` 指定采样间隔。以 5 秒公共窗口、1 秒 CPU 和 500 毫秒 Memory 为例，
 正常一窗汇总 5 份 CPU 差分和 10 次 Memory 读数，客户端只看到一次更新。
-`report.data.diagnoses` 是当前告警，`window_diagnoses` 保留窗内确认的采样异常，
+`report.data.diagnoses` 是当前告警，未到采样期限的空窗仍保留活动告警的原始证据。
+`window_diagnoses` 保留窗内确认的采样异常，
 包括已经恢复的 OOM 风险。长窗口会增加告警可见延迟。详见[窗口与数据流](design.md#启动窗口与查询)。
 
-在第一个终端启动正式 daemon。示例配置默认启用四类 BPF 模块，Memory 可按需开启。
+在第一个终端启动正式 daemon。完整示例默认启用四类 BPF 模块和 Memory。旧配置省略 enable_memory 时也会开启，需关闭请显式设为 false。
 
 ```bash
 sudo ./build/kylinrcad --config config/kylinrca.conf.example

@@ -14,26 +14,28 @@ CpuConfig CpuConfig::parse(std::istream& input)
     CpuConfig config;
     for (const auto& field : module_config::read(input)) {
         const auto& key = field.key;
-        if (key == "sample_interval_ms") {
-            const auto interval = module_config::integer(field.value, false, field.line);
-            if (interval > 60000)
-                module_config::fail(field.line, "CPU sample_interval_ms must be in 1..60000");
-            config.sample_interval_ms = interval;
-        } else if (key == "high_usage_threshold_percent")
-            config.analyzer.high_usage_threshold_percent = module_config::percent(field.value, field.line);
+
+        if (key == "sample_interval_ms")
+            config.sample_interval_ms = module_config::integer(field, 1, 60000);
+        else if (key == "high_usage_threshold_percent")
+            config.analyzer.high_usage_threshold_percent = module_config::percent(field);
         else if (key == "recovery_threshold_percent")
-            config.analyzer.recovery_threshold_percent = module_config::percent(field.value, field.line);
+            config.analyzer.recovery_threshold_percent = module_config::percent(field);
         else if (key == "runqueue_delay_threshold_us")
             config.analyzer.runqueue_delay_threshold_ns =
-                uint64_t{module_config::integer(field.value, false, field.line)} * 1000;
+                uint64_t{module_config::integer(field)} * 1000;
         else if (key == "alert_consecutive_samples")
-            config.analyzer.alert_consecutive_samples = module_config::integer(field.value, false, field.line);
+            config.analyzer.alert_consecutive_samples = module_config::integer(field);
         else if (key == "recovery_consecutive_samples")
-            config.analyzer.recovery_consecutive_samples = module_config::integer(field.value, false, field.line);
+            config.analyzer.recovery_consecutive_samples = module_config::integer(field);
         else
             module_config::fail(field.line, "unknown CPU key: " + key);
     }
-    if (config.analyzer.recovery_threshold_percent >= config.analyzer.high_usage_threshold_percent)
-        throw std::runtime_error("recovery_threshold_percent must be lower than high_usage_threshold_percent");
+
+    if (config.analyzer.recovery_threshold_percent >=
+        config.analyzer.high_usage_threshold_percent)
+        throw std::runtime_error(
+            "recovery_threshold_percent must be lower than high_usage_threshold_percent");
+
     return config;
 }

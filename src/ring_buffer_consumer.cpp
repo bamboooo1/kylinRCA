@@ -32,7 +32,7 @@ int RingBufferConsumer::drain()
     return ring_ ? ring_buffer__consume(ring_.get()) : 0;
 }
 
-// 将当前数据交给队列校验和复制。拒收计数由接收线程更新，返回零继续处理下一条。
+// 将当前数据交给队列校验和复制。协议错误和队列满都计为拒收，返回零继续处理下一条。
 int RingBufferConsumer::handle_event(void* context, void* data, size_t size)
 {
     auto& consumer = *static_cast<RingBufferConsumer*>(context);

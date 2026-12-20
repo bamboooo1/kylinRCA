@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -44,7 +45,8 @@ DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, u
 }
 
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
-                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports)
+                    uint64_t started_ns, SnapshotStore& snapshots, std::ostream& reports,
+                    void (*prepare_report)(std::size_t))
 {
     const auto& common = settings.common;
     SyscallAnalyzer syscall_totals;
@@ -63,6 +65,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
 
     // 只有越过当前边界的事件才暂存。不同探针可以乱序送达，不能凭单条事件提前封窗。
     std::map<uint64_t, std::vector<Completion>> pending;
+    uint64_t latest_completion_ns = 0;
     const auto consume = [&](const Completion& event) {
         if (const auto* call = std::get_if<syscall_event>(&event)) {
             syscall_totals.process(*call);
@@ -80,11 +83,22 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
         }
     };
     const auto route = [&](const auto& event) {
-        const auto offset = window.elapsed(completed_at(event));
-        if (offset)
-            pending[progress.completed_windows + offset].emplace_back(event);
-        else
+        const auto completion = completed_at(event);
+        const auto offset = window.elapsed(completion);
+        if (!offset) {
             consume(event);
+        } else {
+            // 满载时只丢弃新到的跨窗事件，不能阻塞 worker 等待排在后面的 tick。
+            auto& stats = progress.pending;
+            if (stats.depth == stats.capacity) {
+                ++stats.capacity_drops;
+                return;
+            }
+            pending[progress.completed_windows + offset].emplace_back(event);
+            ++stats.depth;
+            stats.peak = std::max(stats.peak, stats.depth);
+        }
+        latest_completion_ns = std::max(latest_completion_ns, completion);
     };
 
     // 只记录这次真正触发的证据，排除跨窗滞回期间沿用的旧告警。每种类型保留一份，
@@ -134,26 +148,56 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
     };
 
     // 每个完整窗口恰好调用一次。停机尾窗仅结算剩余数据，不产生新 Syscall 告警。
-    const auto publish = [&](uint64_t end, bool complete, bool final, const std::optional<IoProbeHealth>& health) {
+    const auto publish = [&](uint64_t end, bool complete, bool final,
+                             const std::optional<IoProbeHealth>& health) {
         progress.window_start_ns = window.start_ns();
         progress.window_end_ns = end;
         progress.final = final;
         progress.complete = complete;
+
+        // 只有完整窗口才增加窗口计数并更新 Syscall 诊断。
         if (complete) {
             ++progress.completed_windows;
             if (common.enable_syscall)
-                syscall_diagnosis = make_syscall_diagnosis(syscall_window.error_burst(settings.syscall),
-                                                           settings.syscall, window.start_ns(), end);
+                syscall_diagnosis = make_syscall_diagnosis(
+                    syscall_window.error_burst(settings.syscall),
+                    settings.syscall, window.start_ns(), end);
         }
+
+        // 按统一窗口边界结算 Lock 和 I/O，尾窗保留各模块原有的处理规则。
         if (end > window.start_ns()) {
-            if (common.enable_lock) lock_analysis.finish_window(end, complete);
-            if (common.enable_io) io_analysis.finish_window(end, complete);
+            if (common.enable_lock)
+                lock_analysis.finish_window(end, complete);
+            if (common.enable_io)
+                io_analysis.finish_window(end, complete);
         }
+
+        // 生成并发布统一快照，确保 Socket 查询和诊断输出使用同一份分析结果。
         ++progress.snapshot_id;
         const auto published = snapshots.publish(make_daemon_snapshot(
-            common, progress, syscall_totals, syscall_window, cpu_window, cpu_analysis, lock_analysis,
-            make_io_snapshot(common.enable_io, io_analysis, health), memory_analysis.finish_window(), syscall_diagnosis));
-        reports << "{\"type\":\"daemon_report\",\"data\":" << published->report_json << "}\n" << std::flush;
+            common, progress, syscall_totals, syscall_window,
+            cpu_window, cpu_analysis, lock_analysis,
+            make_io_snapshot(common.enable_io, io_analysis, health),
+            memory_analysis.finish_window(), syscall_diagnosis));
+
+        // 写入前计算完整 NDJSON 记录的字节数，避免轮转时拆分单条诊断报告。
+        constexpr char prefix[] = "{\"type\":\"daemon_report\",\"data\":";
+        constexpr char suffix[] = "}\n";
+
+        // 服务模式下检查诊断文件大小，必要时完成归档并重新绑定标准输出。
+        if (prepare_report)
+            prepare_report(sizeof(prefix) - 1 +
+                           published->report_json.size() +
+                           sizeof(suffix) - 1);
+
+        // 写入完整报告并立即刷新输出缓冲区。
+        reports << prefix << published->report_json << suffix << std::flush;
+
+        // 直接重定向 stdout 也可能写满磁盘。两种模式都交给主线程停止采集并报告失败。
+        if (!reports)
+            throw std::runtime_error(prepare_report ? "Cannot write diagnoses.ndjson" : "Cannot write daemon reports");
+
+        // 当前窗口发布完成，清理窗口级统计，为下一窗口做准备。
         syscall_window = {};
         cpu_window = {};
         progress.window_diagnoses.clear();
@@ -174,11 +218,16 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             auto& tick = std::get<AnalysisTick>(*message);
             if (tick.cpu && !tick.cpu_due_ns) tick.cpu_due_ns = tick.cpu->timestamp_ns;
             if (tick.memory && !tick.memory_due_ns) tick.memory_due_ns = tick.memory->timestamp_ns;
+            progress.queue_dropped = tick.queue_dropped;
             const auto now = std::chrono::steady_clock::now();
             if (common.enable_syscall && now >= next_syscall_cleanup) {
                 syscall_totals.cleanup_exited_processes(60s);
                 next_syscall_cleanup = now + 60s;
             }
+            // 停机时探针已卸载且缓冲区已排空。若最后一次完成与截止点同刻，
+            // 尾窗右端向后移 1ns 才能按左闭右开规则收下它。整窗数量仍按原始时间计算。
+            const bool include_cutoff = tick.final && latest_completion_ns == tick.timestamp_ns;
+            const auto final_end = tick.timestamp_ns + (include_cutoff ? 1 : 0);
             // 补算期间不向更早的窗口填入最新的 I/O 健康计数或重复采样。
             const auto count = window.elapsed(tick.timestamp_ns);
             for (uint64_t i = 0; i < count; ++i) {
@@ -187,16 +236,18 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                 // 延迟跨窗时按本次唤醒归入最后到期的窗口或仍开放的尾部，绝不回填早期窗口。
                 if (last && (count == 1 || end == tick.timestamp_ns))
                     sample(tick, end);
-                const bool at_exit = tick.final && end == tick.timestamp_ns;
+                const bool at_exit = tick.final && end == final_end;
                 publish(end, true, at_exit, last && (!tick.final || at_exit) ? tick.io : std::nullopt);
                 window.advance();
                 auto bucket = pending.extract(progress.completed_windows);
-                if (!bucket.empty())
+                if (!bucket.empty()) {
+                    progress.pending.depth -= bucket.mapped().size();
                     for (const auto& event : bucket.mapped()) consume(event);
+                }
             }
             sample(tick, tick.timestamp_ns);
             if (tick.final && !progress.final)
-                publish(tick.timestamp_ns, false, true, tick.io);
+                publish(final_end, false, true, tick.io);
         }
     }
 }

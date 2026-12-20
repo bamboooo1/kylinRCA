@@ -1,5 +1,6 @@
 #include "event_queue.h"
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 
@@ -14,8 +15,7 @@ bool copy_record(EventQueue& queue, const void* data, std::size_t size)
 
     T event;
     std::memcpy(&event, data, sizeof(event));
-    queue.push(event);
-    return true;
+    return queue.push(event);
 }
 
 } // 本文件辅助函数命名空间结束
@@ -40,14 +40,42 @@ bool EventQueue::push_record(const void* data, std::size_t size)
     }
 }
 
-// 在锁内把消息放到队尾，解锁后通知分析线程；事件和定时消息通过同一个队列保持入队顺序。
-void EventQueue::push(QueuedEvent event)
+// 资源线程按实际取数时刻做差，避免排队中的 tick 影响吞吐量时间轴。
+QueueStats EventQueue::stats() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto result = stats_;
+    result.sampled_ns = cpu_monotonic_ns();
+    result.depth = queue_.size();
+    return result;
+}
+
+// 主线程按到达顺序入队。保留已接收的事件，防止淘汰旧记录破坏先前 tick 的统计边界。
+bool EventQueue::push(QueuedEvent event)
 {
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (closed_) return false;
+        const bool is_tick = std::holds_alternative<AnalysisTick>(event);
+        if (is_tick) {
+            auto& tick = std::get<AnalysisTick>(event);
+            // tick 可能携带整份采样数据，单独限制在途数量。最后一条无需等待即可收尾。
+            if (capacity_ && !tick.final) {
+                tick_space_.wait(lock, [this] { return closed_ || stats_.ticks < tick_limit; });
+                if (closed_) return false;
+            }
+            tick.queue_dropped = stats_.dropped;
+        } else if (capacity_ && queue_.size() - stats_.ticks >= capacity_) {
+            ++stats_.dropped;
+            return false;
+        }
         queue_.push(std::move(event));
+        if (is_tick) ++stats_.ticks;
+        else ++stats_.enqueued;
+        stats_.peak_depth = std::max(stats_.peak_depth, queue_.size());
     }
     condition_.notify_one();
+    return true;
 }
 
 // 由已持锁的取出函数调用：移走最早入队的消息；没有消息时返回空。
@@ -57,6 +85,12 @@ std::optional<QueuedEvent> EventQueue::pop_front()
         return std::nullopt;
     QueuedEvent event = std::move(queue_.front());
     queue_.pop();
+    if (std::holds_alternative<AnalysisTick>(event)) {
+        --stats_.ticks;
+        tick_space_.notify_one();
+    } else {
+        ++stats_.dequeued;
+    }
     return event;
 }
 
@@ -82,5 +116,6 @@ void EventQueue::close()
         std::lock_guard<std::mutex> lock(mutex_);
         closed_ = true;
     }
+    tick_space_.notify_all();
     condition_.notify_one();
 }

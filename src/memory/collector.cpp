@@ -70,29 +70,6 @@ std::array<MemoryReading, 2> read_system_metrics(const std::filesystem::path& pa
     return values;
 }
 
-// 枚举 PID 后读取 status。进程可在两步之间退出；僵尸与仍存活但没有 VmRSS 的进程分别计数。
-MemoryReading read_process_rss(const std::filesystem::path& path)
-{
-    errno = 0;
-    std::ifstream file(path);
-    if (!file.is_open())
-        return {read_error(errno, true)};
-    std::string line;
-    while (std::getline(file, line)) {
-        const std::string_view field(line);
-        if (field.substr(0, 6) == "State:") {
-            const auto state = field.find_first_not_of(" \t", 6);
-            if (state != std::string_view::npos && (field[state] == 'Z' || field[state] == 'X'))
-                return {MemoryReadingState::process_exited};
-        } else if (field.substr(0, 6) == "VmRSS:") {
-            return parse_number(field.substr(6), true);
-        }
-    }
-    if (!file.bad() && file.eof())
-        return {MemoryReadingState::missing};
-    return {read_error(errno, true)};
-}
-
 // 将单个 PID 的结果追加到本轮样本。只保存有效 RSS，同时统计各类跳过原因。
 void record_process(ProcessMemorySample& sample, uint32_t pid, MemoryReading rss)
 {
@@ -107,6 +84,41 @@ void record_process(ProcessMemorySample& sample, uint32_t pid, MemoryReading rss
 }
 
 } // 命名空间结束
+
+// 枚举 PID 后读取 status。进程可在两步之间退出；僵尸与仍存活但没有 VmRSS 的进程分别计数。
+MemoryReading read_process_rss(const std::filesystem::path& path, MemoryReading* threads)
+{
+    MemoryReading rss;
+    if (threads)
+        *threads = {MemoryReadingState::missing};
+    errno = 0;
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        const MemoryReading failure{read_error(errno, true)};
+        if (threads) *threads = failure;
+        return failure;
+    }
+    std::string line;
+    while (std::getline(file, line)) {
+        const std::string_view field(line);
+        if (field.substr(0, 6) == "State:") {
+            const auto state = field.find_first_not_of(" \t", 6);
+            if (state != std::string_view::npos && (field[state] == 'Z' || field[state] == 'X'))
+                return {MemoryReadingState::process_exited};
+        } else if (field.substr(0, 6) == "VmRSS:") {
+            rss = parse_number(field.substr(6), true);
+            if (!threads)
+                return rss;
+        } else if (threads && field.substr(0, 8) == "Threads:") {
+            *threads = parse_number(field.substr(8), false);
+        }
+    }
+    if (!file.bad() && file.eof())
+        return rss;
+    const MemoryReading failure{read_error(errno, true)};
+    if (threads) *threads = failure;
+    return failure;
+}
 
 ProcMemorySampler::ProcMemorySampler(std::filesystem::path proc_root)
     : proc_root_(std::move(proc_root))

@@ -14,18 +14,22 @@ LockConfig LockConfig::parse(std::istream& input)
     LockConfig config;
     for (const auto& field : module_config::read(input)) {
         const auto& key = field.key;
-        if (key == "minimum_wait_us")
-            config.analyzer.minimum_wait_ns = uint64_t{module_config::integer(field.value, false, field.line)} * 1000;
+        if (key == "target_pid")
+            config.target_pid = module_config::integer(field, 0, INT32_MAX);
+        else if (key == "start_map_entries")
+            config.start_map_entries = module_config::integer(field, 1024, 65536);
+        else if (key == "minimum_wait_us")
+            config.analyzer.minimum_wait_ns = uint64_t{module_config::integer(field)} * 1000;
         else if (key == "average_wait_threshold_us")
-            config.analyzer.average_wait_threshold_ns = uint64_t{module_config::integer(field.value, false, field.line)} * 1000;
+            config.analyzer.average_wait_threshold_ns = uint64_t{module_config::integer(field)} * 1000;
         else if (key == "max_wait_threshold_us")
-            config.analyzer.max_wait_threshold_ns = uint64_t{module_config::integer(field.value, false, field.line)} * 1000;
+            config.analyzer.max_wait_threshold_ns = uint64_t{module_config::integer(field)} * 1000;
         else if (key == "minimum_waiting_threads") {
-            const auto value = module_config::integer(field.value, false, field.line);
+            const auto value = module_config::integer(field);
             if (value < 2) module_config::fail(field.line, "minimum_waiting_threads must be at least 2");
             config.analyzer.minimum_waiting_threads = value;
         } else if (key == "recovery_windows")
-            config.analyzer.recovery_windows = module_config::integer(field.value, false, field.line);
+            config.analyzer.recovery_windows = module_config::integer(field);
         else
             module_config::fail(field.line, "unknown Lock key: " + key);
     }
