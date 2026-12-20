@@ -25,6 +25,7 @@
 #include <string_view>
 #include <string>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -43,6 +44,17 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 void request_stop(int)
 {
     stop_requested.store(true, std::memory_order_relaxed);
+}
+
+// 主线程在封窗前和解除挂载后同步接收事件。接收器返回负值时记录错误并返回 false，
+// 调用方仍须关闭队列并等待 worker 处理此前已入队的数据。
+bool drain_events(RingBufferConsumer& consumer, Logger& log)
+{
+    const int count = consumer.drain();
+    if (count >= 0)
+        return true;
+    log.log(LogLevel::Error, "daemon", "Ring buffer drain failed: " + std::to_string(count));
+    return false;
 }
 
 // main 将探针目录及各模块配置交给主线程。目录为空时沿用构建路径，模块组合无效返回 2，运行故障返回 1。
@@ -69,7 +81,8 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         return config_error;
     }
 
-    EventQueue queue;//把主线程收到的数据交给分析线程
+    // RingBuffer 回调和定时采样都在主线程投递，队列的生命周期覆盖接收器和 worker。
+    EventQueue queue;
 
     //分别持有对应的 BPF 对象和挂载连接
     BpfProbe syscall_probe;
@@ -129,13 +142,20 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         runtime_log.log(LogLevel::Error, "socket", error.what());
         return 1;
     }
-    // 主线程只负责采集和定时消息，分析线程独占 Analyzer，接待线程只读取统一快照。
-    std::thread worker([&] { analyze_events(queue, analysis_settings, started_ns, snapshots, std::cout); });
+    // worker 独占分析器。创建失败时由 query_server 析构回收接待线程，
+    // 此时快照仍有效，且主线程尚未开始投递。
+    std::thread worker;
+    try {
+        worker = std::thread([&] { analyze_events(queue, analysis_settings, started_ns, snapshots, std::cout); });
+    } catch (const std::system_error& error) {
+        runtime_log.log(LogLevel::Error, "worker", error.what());
+        return 1;
+    }
     runtime_log.log(LogLevel::Info, "daemon", "Ready");
 
     int result = 0;
 
-    for (;;) {
+    while (!stop_requested.load(std::memory_order_relaxed)) {
         // 最多等待 100ms（设计目的是保证主线程能够及时检查停止标志），取启用模块及公共窗口中最早的期限。
         const auto next = std::min({window.end_ns(), config.enable_cpu ? cpu_clock.end_ns() : UINT64_MAX,
                                     config.enable_memory ? memory_clock.end_ns() : UINT64_MAX});
@@ -174,19 +194,24 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
             }
         }
         // CPU 差分和公共结算都需要先收到采样期间已可读的事件。
-        if (window_due || tick.cpu_due_ns)
-            consumer.drain();
+        if ((window_due || tick.cpu_due_ns) && !drain_events(consumer, runtime_log)) {
+            result = 1;
+            break;
+        }
         queue.push(std::move(tick));
     }
 
+    // 信号和采集故障共用这条退出路径。停止快照读取者后再处理最后一批事件。
+    runtime_log.log(LogLevel::Info, "daemon", "Stopping");
     query_server.stop();
     // 先停止四类探针继续产生事件，再接收缓冲区尾部，保证已经产生的数据仍能进入分析队列。
     syscall_probe.detach();
     cpu_probe.detach();
     lock_probe.detach();
     io_probe.detach();
-    consumer.drain();
-    // 尾部事件处理后结算 Lock 和 I/O 尾窗。退出不补采 Memory，也不算作一次恢复样本。
+    if (!drain_events(consumer, runtime_log))
+        result = 1;
+    // 最后一条消息只带截止时刻和最终 I/O 健康计数。worker 补齐整窗后结算尾窗，不补采样。
     AnalysisTick final_tick{};
     final_tick.timestamp_ns = cpu_monotonic_ns();
     final_tick.final = true;
@@ -199,9 +224,13 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         }
     }
     queue.push(std::move(final_tick));
-    // 关闭只表示后续不再生产消息，不清空队列；等待分析线程排空并输出最终结果。
+    // 主线程是唯一生产者，至此不再轮询或投递。关闭唤醒等待者，保留队中所有消息。
     queue.close();
     worker.join();
+    if (!std::cout) {
+        runtime_log.log(LogLevel::Error, "daemon", "Cannot write daemon reports");
+        result = 1;
+    }
     return result;
 }
 

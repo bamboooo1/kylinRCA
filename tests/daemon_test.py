@@ -21,6 +21,7 @@ DAEMON = sys.argv.pop(1)
 CLIENT = sys.argv.pop(1)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_daemon import SYSCALL_FAILURE_WORKLOAD, check_protocol
+from check_shutdown import check_shutdown_reports, run_shutdown
 from validation_common import (QueryLog, QueryRecorder, check_report_pair, parse_markdown_report,
                                read_daemon_reports, start_daemon, stop_monitor)
 
@@ -251,6 +252,32 @@ class DaemonQueryTest(unittest.TestCase):
         self.publish("delayed")
         self.assertEqual(self.query("status")["data"]["late_syscalls"], 1)
         self.assertEqual([item["pid"] for item in self.query("top")["data"]["syscall"]["items"]], [103])
+
+    def test_shutdown_drains_mixed_backlog_before_final_report(self):
+        """用最终快照核对四类累计消费量，再逐行验证积压消息和尾窗在正式报告中的归属。"""
+        self.publish("unified_backlog")
+        status = self.query("status")["data"]
+        self.assertEqual(status["processed_events"],
+                         {"syscall": 30 + 1024, "cpu": 3 + 1024, "lock": 6 + 1024, "io": 3 + 1024})
+        stream = subprocess.check_output([FIXTURE, "--report-stream", "unified_backlog"], text=True, timeout=5)
+        rows = [json.loads(line)["data"] for line in stream.splitlines()]
+        self.assertEqual([row["final"] for row in rows], [False] * 4 + [True])
+        self.assertEqual([row["completed_windows"] for row in rows], [1, 2, 3, 4, 4])
+        tail = rows[-1]
+        self.assertEqual(tail, self.query("report")["data"])
+        self.assertFalse(tail["window_complete"])
+        self.assertIsNone(tail["memory"])
+        self.assertEqual(tail["lock"]["processes"][0]["locks"][0]["event_count"], 1024)
+        self.assertEqual(tail["io_health"]["received"], 1027)
+        self.assertEqual(tail["io_health"]["probe"]["pending"], 2)
+        self.assertEqual(tail["io"]["devices"][0]["sample_count"], 1024)
+        process, = (p for p in tail["syscall"]["processes"] if p["pid"] == 700)
+        call, = process["syscalls"]
+        self.assertEqual((call["count"], call["error_count"]), (1024, 1024))
+        for row in rows[-2:]:
+            diagnoses = {d["type"]: d for d in row["diagnoses"]}
+            self.assertNotIn("SYSCALL_ERROR_BURST", diagnoses)
+            self.assertEqual(diagnoses["IO_LATENCY"]["evidence"]["recovery_windows"], 1)
 
     def test_memory_samples_wait_for_public_window(self):
         """独立采样不发布，封窗后保留真实读数时间和同窗热点。"""
@@ -633,6 +660,21 @@ class DaemonQueryTest(unittest.TestCase):
                 else:
                     self.assertEqual(slow.recv(1), b"")
 
+    def test_stop_while_sending_large_report(self):
+        """确认 8 MiB 报告已经开始发送后停止服务，慢读端应在发送期限前收到截断和 EOF。"""
+        self.publish("large")
+        with self.connect_client() as slow:
+            slow.sendall(b"report\n")
+            self.assertTrue(slow.recv(1, socket.MSG_PEEK))
+            started = time.monotonic()
+            self.server_process.stdin.write("stop\n")
+            self.server_process.stdin.flush()
+            self.assertEqual(self.server_process.wait(timeout=3), 0)
+            self.assertLess(time.monotonic() - started, 0.8)
+            self.assertFalse(Path(self.socket_path).exists())
+            with slow.makefile("rb") as remaining:
+                self.assertNotIn(b"\n", remaining.read())
+
     def test_restart_after_sigkill(self):
         """强杀接待查询的实例，核对残留路径可恢复且客户端连到新进程。"""
         self.server_process.kill()
@@ -874,6 +916,48 @@ class DaemonPipelineTest(unittest.TestCase):
         self.assertEqual(final["io_health"]["received"], 1)
         self.assertEqual(final["io_health"]["probe"]["pending"], 2)
         self.assertFalse(final["io"]["window_complete"])
+
+    def test_shutdown_evidence_rejects_damaged_reports(self):
+        """用正式报告流模拟实采证据，检查截断、粘行、重复最终报告和 I/O 数量不符都会失败。"""
+        stream = subprocess.check_output([FIXTURE, "--report-stream", "unified_backlog"], text=True, timeout=5)
+        rows = [json.loads(line) for line in stream.splitlines()]
+        health = rows[-1]["data"]["io_health"]
+        health["probe"]["emitted"] = health["received"]
+        lines = [json.dumps(row) + "\n" for row in rows]
+        valid = "".join(lines)
+        with tempfile.TemporaryDirectory(prefix="krca-evidence-") as name:
+            directory = Path(name)
+            output = directory / "daemon.json"
+            result = {"mode": "full", "workload_pids": [700]}
+            output.write_text(valid)
+            check_shutdown_reports(directory, result)
+            for damaged in (valid[:-1], valid.replace("\n", "", 1), valid + lines[-1], stream):
+                output.write_text(damaged)
+                with self.assertRaises(ValueError):
+                    check_shutdown_reports(directory, result)
+
+    def test_real_shutdown_and_restart(self):
+        """无需 BPF 权限，复用实采脚本验证空闲、半条请求、重复信号和冲突后的连续重启。"""
+        with tempfile.TemporaryDirectory(prefix="krca-stop-") as name:
+            results = run_shutdown(Path(DAEMON).parent, Path(name) / "shutdown", with_probes=False)
+            self.assertEqual(len(results), 6)
+
+    def test_report_write_failure_returns_error_after_cleanup(self):
+        """让最终 NDJSON 刷盘失败，验证主线程已经清理 Socket，且不会把报告丢失判为成功。"""
+        with tempfile.TemporaryDirectory(prefix="krca-output-") as name:
+            directory = Path(name)
+            path = directory / "daemon.sock"
+            (directory / "daemon.conf").write_text(
+                f"socket_path={path}\nwindow_ms=60000\nenable_memory=true\nenable_cpu=false\n"
+                "enable_lock=false\nenable_io=false\nenable_syscall=false\n")
+            daemon = start_daemon(Path(DAEMON).parent, directory, reports_name="/dev/full")
+            try:
+                daemon.terminate()
+                self.assertEqual(daemon.wait(timeout=3), 1)
+                self.assertFalse(path.exists())
+                self.assertIn("Cannot write daemon reports", (directory / "daemon.log").read_text())
+            finally:
+                stop_monitor(daemon)
 
     def test_real_slow_memory_does_not_republish_old_samples(self):
         """真实主循环以 100ms 封窗、250ms 采样，检查跨窗基线、空窗和 SIGINT 排空。"""
