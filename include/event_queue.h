@@ -24,17 +24,33 @@ struct AnalysisTick {
     // CPU 采集失败时仍传入非零期限，区别于本次未到采样时间。
     uint64_t cpu_due_ns = 0;
     uint64_t memory_due_ns = 0;
+    uint64_t queue_dropped = 0; // 入队时固定累计丢失量，避免把未来丢失归到旧报告。
 };
 
 //一条队列消息在某一时刻保存其中一种类型，并记录自己当前属于哪种类型。
 using QueuedEvent = std::variant<syscall_event, cpu_event, kylinrca_lock_event, kylinrca_io_event, AnalysisTick>;
 
+// 深度和峰值含定时消息，吞吐量只统计合法的四类事件。
+struct QueueStats {
+    uint64_t sampled_ns = 0;
+    uint64_t enqueued = 0;
+    uint64_t dequeued = 0;
+    uint64_t dropped = 0;
+    std::size_t depth = 0;
+    std::size_t peak_depth = 0;
+    std::size_t ticks = 0;
+};
+
 class EventQueue {
 public:
-    // 接收内核原始记录，校验版本、类型和精确长度，再复制入队；回调返回后队列仍拥有独立数据。
+    // daemon 限制普通事件条数；仅离线采集和回放使用 0，避免等待尚未启动的消费者。
+    explicit EventQueue(std::size_t capacity = 16384) : capacity_(capacity) {}
+    // 资源线程在同一把锁下取得计数、队列深度和单调时间，返回后在锁外计算速率。
+    QueueStats stats() const;
+    // 接收线程校验内核记录并复制；协议错误、队列满或关闭时返回 false，仅满额计入 dropped。
     bool push_record(const void* data, std::size_t size);
-    // 主线程把事件副本或定时消息放到队尾，并唤醒等待中的分析线程。
-    void push(QueuedEvent event);
+    // 普通事件满额或队列关闭时返回 false。普通 tick 等待独立槽位，唯一 final tick 可直接入队。
+    bool push(QueuedEvent event);
     // 立即尝试取出队首消息；没有消息就返回空，不等待。
     std::optional<QueuedEvent> try_pop();
     // 分析线程等待并取出队首消息；只有队列关闭且已排空时才返回空并结束处理循环。
@@ -47,7 +63,11 @@ private:
     std::optional<QueuedEvent> pop_front();
 
     std::queue<QueuedEvent> queue_;
-    std::mutex mutex_;
+    const std::size_t capacity_;
+    static constexpr std::size_t tick_limit = 8;
+    QueueStats stats_;
+    mutable std::mutex mutex_;
+    std::condition_variable tick_space_;
     std::condition_variable condition_;
     bool closed_ = false;
 };

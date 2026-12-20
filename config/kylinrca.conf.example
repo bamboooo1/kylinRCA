@@ -4,7 +4,12 @@
 
 # profile 可选 full 或 embedded。显式字段优先，使用 embedded 的 2000 ms 窗口时需注释下面的 window_ms。
 # profile=full
-# 自身资源周期 1000..60000 ms，仅预留参数，实际记录依赖资源采样线程。
+# 普通事件队列容量 1..65536 条，full 默认 16384，embedded 默认 4096。满时丢弃新事件。
+# event_queue_capacity=16384
+# 监控本进程，首次立即采样。输出目录须已存在且可写，资源文件独立追加。
+enable_resource_monitor=false
+# resource_output_path=/var/log/kylinrca/resources.ndjson
+# 资源周期 1000..60000 ms，省略时 full 为 5000，embedded 为 10000。
 # resource_interval_ms=5000
 
 # 最低日志等级：debug/info/warn/error。

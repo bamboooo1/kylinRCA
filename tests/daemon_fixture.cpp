@@ -89,6 +89,71 @@ void check_queue()
     require(woke_without_message);
 }
 
+// 用两条普通事件填满队列，检查满额后的拒收、旧消息顺序和各 tick 对应的丢弃计数。
+void check_queue_overload()
+{
+    EventQueue queue(2);
+    const auto io = make_io_event(second_ns + 1);
+    require(queue.push_record(&io, sizeof(io)));
+    require(queue.push(AnalysisTick{2 * second_ns, {}, {}}));
+    require(queue.push(make_io_event(2 * second_ns + 1)));
+    require(!queue.push_record(&io, sizeof(io)));
+    require(!queue.push_record(nullptr, sizeof(io)));
+    require(queue.push(AnalysisTick{3 * second_ns, {}, {}, true}));
+    const auto full = queue.stats();
+    require(full.depth == 4 && full.peak_depth == 4 && full.ticks == 2);
+    require(full.enqueued == 2 && full.dequeued == 0 && full.dropped == 1);
+    queue.close();
+    require(!queue.push(io));
+    require(std::get<kylinrca_io_event>(queue.wait_pop().value()).header.timestamp_ns == second_ns + 1);
+    require(std::get<AnalysisTick>(queue.wait_pop().value()).queue_dropped == 0);
+    require(std::get<kylinrca_io_event>(queue.wait_pop().value()).header.timestamp_ns == 2 * second_ns + 1);
+    const auto last = std::get<AnalysisTick>(queue.wait_pop().value());
+    require(last.final && last.queue_dropped == 1 && !queue.wait_pop());
+    const auto empty = queue.stats();
+    require(!empty.depth && !empty.ticks && empty.dequeued == 2 && empty.peak_depth == 4);
+
+    // 用九条普通 tick 覆盖生产者等待、消费者归还槽位以及关闭后排空。
+    EventQueue ticks(1);
+    for (unsigned i = 1; i <= 8; ++i)
+        require(ticks.push(AnalysisTick{i, {}, {}}));
+    std::thread producer([&] {
+        ticks.push(AnalysisTick{9, {}, {}});
+        ticks.close();
+    });
+    std::vector<uint64_t> times;
+    while (auto item = ticks.wait_pop())
+        times.push_back(std::get<AnalysisTick>(*item).timestamp_ns);
+    producer.join();
+    require(times.size() == 9 && ticks.stats().peak_depth == 8);
+    for (unsigned i = 0; i < times.size(); ++i) require(times[i] == i + 1);
+
+    // 普通 tick 的八个槽全部占用时，唯一尾窗仍可入队，正式分析循环负责排空和发布。
+    EventQueue backlog(1);
+    require(backlog.push(io));
+    for (int i = 0; i < 10000; ++i) require(!backlog.push(io));
+    for (unsigned i = 2; i <= 9; ++i)
+        require(backlog.push(AnalysisTick{i * second_ns, {}, {}}));
+    require(backlog.push(AnalysisTick{10 * second_ns, {}, {}, true}));
+    require(backlog.stats().peak_depth == 10);
+    backlog.close();
+    DaemonAnalysisSettings settings;
+    SnapshotStore snapshots(initial_daemon_snapshot(settings, second_ns));
+    std::ostringstream reports;
+    analyze_events(backlog, settings, second_ns, snapshots, reports);
+    const auto result = snapshots.read();
+    // 从第 1 秒到第 10 秒恰好九个整窗，最终 tick 结算第九窗，不再追加空尾窗。
+    require(result->progress.completed_windows == 9 && result->progress.complete &&
+            result->progress.snapshot_id == 9 && result->progress.io_events == 1);
+    require(result->progress.final && result->progress.queue_dropped == 10000);
+    require(result->status_json.find("\"queue_dropped\":10000") != std::string::npos);
+    require(result->report_json.find("\"queue_dropped\":10000") != std::string::npos);
+    const auto text = reports.str();
+    const auto final = text.find("\"final\":true");
+    require(final != std::string::npos && text.find("\"final\":true", final + 1) == std::string::npos);
+    require(!backlog.stats().depth);
+}
+
 // 连续注入五类达标数据，再按场景推进正常窗或丢失 CPU/I/O 采样，验证告警生命周期。
 void queue_unified_case(EventQueue& queue, const std::string& phase, const IoProbeHealth& health)
 {
@@ -328,7 +393,7 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
     const bool memory_phase = phase.rfind("memory_", 0) == 0;
     const bool unified_phase = phase.rfind("unified_", 0) == 0;
     settings.common.enable_memory = memory_phase || unified_phase;
-    EventQueue queue;
+    EventQueue queue(0); // 先生成完整场景再启动 worker，离线回放无需等待槽位。
     IoProbeHealth health;
     health.pending = 2;
     if (phase == "disabled") {
@@ -609,6 +674,7 @@ int main(int argc, char** argv)
     try {
         if (std::string(argv[1]) == "--self-test") {
             check_queue();
+            check_queue_overload();
             check_io_windows();
             const auto tail = make_fixture_snapshot("io_tail");
             require(tail.report_json.find("\"window_complete\":false") != std::string::npos);

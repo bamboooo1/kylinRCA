@@ -12,6 +12,7 @@
 #include "lock/collector.h"
 #include "memory/config.h"
 #include "memory/collector.h"
+#include "resource_sampler.h"
 #include "ring_buffer_consumer.h"
 #include "syscall/collector.h"
 #include "syscall/config.h"
@@ -90,7 +91,7 @@ void prepare_diagnoses(std::size_t bytes)
 
 // main 将探针目录及各模块配置交给主线程。目录为空时沿用构建路径，模块组合无效返回 2，运行故障返回 1。
 // 公共窗口、CPU 和 Memory 各有期限，到期后复用队列通知 worker。正常停机返回 0。
-// 停止时结束 Socket 接待、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
+// 停止时结束 Socket 接待、回收资源线程、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
 int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const CpuConfig& cpu_config,
         const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config,
         const SyscallConfig& syscall_config)
@@ -109,6 +110,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
                     std::string("profile=") + (config.embedded ? "embedded" : "full") +
                     " window_ms=" + std::to_string(config.window_ms) +
                     " sample_interval_ms=" + std::to_string(memory_config.sample_interval_ms) +
+                    " event_queue_capacity=" + std::to_string(config.event_queue_capacity) +
                     " resource_interval_ms=" + std::to_string(config.resource_interval_ms));
     if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
         !config.enable_io && !config.enable_memory) {
@@ -126,7 +128,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         return config_error;
     }
 
-    EventQueue queue;//把主线程收到的数据交给分析线程
+    EventQueue queue(config.event_queue_capacity);
 
     //分别持有对应的 BPF 对象和挂载连接
     BpfProbe syscall_probe;
@@ -184,6 +186,13 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         query_server.start();
     } catch (const std::exception& error) {
         runtime_log.log(LogLevel::Error, "socket", error.what());
+        return 1;
+    }
+    ResourceSampler resources(config, snapshots, queue, runtime_log);
+    try {
+        resources.start();
+    } catch (const std::exception& error) {
+        runtime_log.log(LogLevel::Error, "resource", error.what());
         return 1;
     }
     // 主线程只负责采集和定时消息，分析线程独占 Analyzer，接待线程只读取统一快照。
@@ -248,6 +257,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     }
 
     query_server.stop();
+    resources.stop();
     // 先停止四类探针继续产生事件，再接收缓冲区尾部，保证已经产生的数据仍能进入分析队列。
     syscall_probe.detach();
     cpu_probe.detach();
@@ -270,6 +280,9 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     // 关闭只表示后续不再生产消息，不清空队列；等待分析线程排空并输出最终结果。
     queue.close();
     worker.join();
+    const auto totals = queue.stats();
+    if (totals.dropped)
+        runtime_log.log(LogLevel::Warn, "queue", "Dropped events: " + std::to_string(totals.dropped));
     return worker_failed ? 1 : result;
 }
 

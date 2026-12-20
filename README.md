@@ -58,6 +58,13 @@ sudo python3 scripts/service.py uninstall
 `sudo journalctl -u kylinrcad`。配置优先级、Lock 过滤、日志保留和重启复测见
 [配置与日志验收](docs/module_configuration.md#运行日志与诊断)。
 
+公共配置 `event_queue_capacity` 限制待处理普通事件条数。满时拒收新事件，
+请在 status 或 report 核对 `queue_dropped`。[过载策略](docs/module_configuration.md#事件队列与过载)
+
+需要观察 daemon 自身开销时，在公共配置中启用 `enable_resource_monitor=true`。
+默认追加到 `/var/log/kylinrca/resources.ndjson`，独立于诊断流。
+[字段、差分口径与复测](docs/module_configuration.md#daemon-自身资源采样)
+
 ## 启动与查询
 
 五个模块按公共 `window_ms` 同时结算。CPU 和 Memory 各自通过模块文件中的

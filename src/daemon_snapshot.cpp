@@ -45,6 +45,7 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
            << ",\"snapshot_id\":" << progress.snapshot_id
            << ",\"started_ns\":" << progress.started_ns
            << ",\"updated_ns\":" << progress.window_end_ns
+           << ",\"queue_dropped\":" << progress.queue_dropped
            << ",\"completed_windows\":" << progress.completed_windows
            << ",\"window_start_ns\":" << progress.window_start_ns
            << ",\"window_end_ns\":" << progress.window_end_ns
@@ -98,16 +99,17 @@ std::vector<Diagnosis> collect_diagnoses(const std::optional<Diagnosis>& syscall
 /*创建 SnapshotStore 对象时，用传入的 initial_snapshot 创建一份只读快照，
     并把管理它的共享指针保存到内部成员变量 current_snapshot_ 中。*/
 SnapshotStore::SnapshotStore(DaemonSnapshot initial_snapshot)
-    : current_snapshot_(std::make_shared<const DaemonSnapshot>(std::move(initial_snapshot)))
 {
+    publish(std::move(initial_snapshot));
 }
 
 std::shared_ptr<const DaemonSnapshot> SnapshotStore::publish(DaemonSnapshot next_snapshot)
 {
-    const auto published = std::make_shared<const DaemonSnapshot>(std::move(next_snapshot));
+    const auto published = std::make_shared<DaemonSnapshot>(std::move(next_snapshot));
     std::shared_ptr<const DaemonSnapshot> previous;
     {
         std::lock_guard<std::mutex> guard(mutex_);
+        published->progress.published_ns = cpu_monotonic_ns();
         previous = std::exchange(current_snapshot_, published);
     }
     // 在锁外释放旧快照；已有查询持有共享指针时，旧快照会继续保留。
@@ -192,6 +194,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
 
     std::ostringstream reports;
     reports << std::boolalpha << "{\"snapshot_id\":" << diagnosis_report.snapshot_id
+            << ",\"queue_dropped\":" << progress.queue_dropped
             << ",\"updated_ns\":" << diagnosis_report.updated_ns << ",\"final\":" << diagnosis_report.final
             << ",\"window_start_ns\":" << progress.window_start_ns
             << ",\"window_end_ns\":" << progress.window_end_ns
@@ -235,5 +238,5 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     reports << '}';
 
     return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory, io_health),
-            hotspots.str(), reports.str(), std::move(diagnosis_report)};
+            hotspots.str(), reports.str(), std::move(diagnosis_report), progress};
 }

@@ -309,14 +309,6 @@ bool configure_cpu_namespace(bpf_object* object)
     return bpf_map_update_elem(bpf_map__fd(map), &key, &config, BPF_ANY) == 0;
 }
 
-uint64_t cpu_monotonic_ns()
-{
-    timespec now {};
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return 0;
-    return static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + now.tv_nsec;
-}
-
 bool read_system_cpu_stat(CpuStatSample& sample)
 {
     std::ifstream file("/proc/stat"); //打开 Linux 提供的 /proc/stat

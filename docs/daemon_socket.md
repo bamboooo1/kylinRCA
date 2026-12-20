@@ -59,6 +59,7 @@ Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在
 | `late_syscalls` | 完成时间早于当前窗口起点、只能纳入运行期累计的调用数 |
 | `pending_events` | Syscall、Lock、I/O 跨窗暂存区的总容量 `capacity`、发布时深度 `depth`、运行期峰值 `peak` 和累计丢弃数 `capacity_drops` |
 | `modules` | syscall/cpu/lock/io/memory 的实际启用状态 |
+| `queue_dropped` | 截至当前 tick 入队的用户态队列满累计拒收数，report 同步提供。计数增长期间诊断依据可能不完整 |
 | `processed_events` | 分析线程自启动以来消费的四类事件数量，不包含 tick |
 | `sampling` | syscall/cpu/lock/io 的采样状态，取值为 disabled、waiting_for_sample、ok、unavailable |
 | `cpu_scheduling_evidence_valid` | 有 CPU 使用率窗口时报告调度证据的有效性；没有该窗口时为 null |

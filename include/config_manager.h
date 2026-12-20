@@ -20,7 +20,10 @@ struct AppConfig {
     bool enable_io = true;
     bool enable_memory = true;
     bool embedded = false;
-    std::uint32_t resource_interval_ms = 5000;
+    std::uint32_t event_queue_capacity = 16384; // 普通事件容量，定时消息另计。
+    bool enable_resource_monitor = false;
+    std::string resource_output_path = "/var/log/kylinrca/resources.ndjson";
+    std::uint32_t resource_interval_ms = 5000; // 独立于公共窗口。
 
     // 各模块和报告统一使用单调时钟纳秒，配置文件仍以毫秒为单位。
     uint64_t window_ns() const

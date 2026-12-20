@@ -28,6 +28,8 @@ struct AnalysisProgress {
     uint64_t started_ns = 0; //本次运行从什么时候开始。
     uint64_t window_start_ns = 0; //当前窗口从什么时候开始
     uint64_t window_end_ns = 0; // 最近一次公共窗口或尾窗的结束时间。
+    uint64_t published_ns = 0; // 仓库交换指针时的单调时间，独立于业务 tick。
+    uint64_t queue_dropped = 0; // 截至该 tick 入队，因用户态队列满而丢弃的事件总数。
     uint64_t completed_windows = 0; // 已经完成的窗口数量。
     uint64_t syscall_events = 0; // 已经处理的 syscall_event 数量。
     uint64_t late_syscalls = 0; // 已关闭窗口的迟到调用只纳入累计统计。
@@ -47,6 +49,7 @@ struct DaemonSnapshot {
     std::string top_json;
     std::string report_json;
     DiagnosisReport diagnosis_report;
+    AnalysisProgress progress{}; // 与 status 同批发布，资源线程直接读取计数和时间。
 };
 
 class SnapshotStore {

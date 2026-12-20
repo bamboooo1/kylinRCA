@@ -234,7 +234,7 @@ int main(int argc, char** argv)
 
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
-    EventQueue queue;
+    EventQueue queue(0); // 原始专项由同一线程先接收再排空，保留全部原始记录。
     BpfProbe probe;
     RingBufferConsumer consumer(queue);
     kylinrca::Logger log;
@@ -253,7 +253,7 @@ int main(int argc, char** argv)
 
     constexpr uint64_t second_ns = 1'000'000'000;
     AnalysisWindow replay_window(started_ns, second_ns);
-    EventQueue replay;
+    EventQueue replay(0); // 离线回放在采集结束后才启动分析。
     if (lock)
         std::cout << "[LOCK PROBE] ready target_pid=" << options.pid << std::endl;
     else

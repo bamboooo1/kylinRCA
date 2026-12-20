@@ -20,6 +20,9 @@ flowchart LR
     Worker --> Report["模块 report 转换统计、热点与 Diagnosis"]
     Report --> Store["SnapshotStore 发布只读快照"]
     Report --> NDJSON["daemon 标准输出"]
+    Queue --> Resources
+    Store --> Resources["可选资源线程读取进度和本进程 procfs"]
+    Resources --> Records["独立资源 NDJSON"]
     Store --> Socket["Unix Socket 接待线程"]
     Socket --> CLI["kylinrca_client"]
 ```
@@ -32,6 +35,7 @@ flowchart LR
 | `src/bpf_probe.cpp`、`src/ring_buffer_consumer.cpp` | 管理 BPF 对象与挂载连接。消费者接收多个探针的 RingBuffer，将记录交给队列校验与复制。 |
 | `src/event_queue.cpp`、`include/event_queue.h` | 保存内核记录的值副本及定时消息。版本、类型或精确长度不符时拒收；关闭后 worker 可以继续取完已有消息。 |
 | `include/analysis_window.h` | 用同一单调时钟起点和固定周期计算截止时间、已过周期数及下一期限。 |
+| `src/resource_sampler.cpp` | 资源线程复制快照中的 AnalysisProgress，在锁外读取自身 procfs 并写入资源文件。条件变量只控制等待，停止时主线程在锁外 join。 |
 | `src/daemon_analysis.cpp` | 单个 worker 独占 Analyzer，按事件类型分发，根据 tick 结算窗口并发布快照。 |
 | `src/<模块>/collector.cpp`、`config.cpp`、`analyzer.cpp`、`report.cpp` | 分别负责读数或探针配置、规则解析、聚合与状态判断、统计及诊断转换。头文件在 `include/<模块>/`。 |
 | `src/daemon_snapshot.cpp`、`src/diagnosis_reporter.cpp` | 前者组装状态、热点及报告，后者把同一组 `Diagnosis` 渲染为 JSON 或 Markdown。 |
@@ -51,7 +55,7 @@ flowchart LR
 2. I/O 启用时先检查运行内核的块请求跟踪点 BTF 签名。随后按模块打开、加载 BPF 对象，
    在挂载前写入自过滤、命名空间或设备配置，并登记事件缓冲区。Syscall 和 Lock 先挂退出一侧，
    以便请求开始被观察时已经可以取得完成记录。
-3. CPU 采样器建立基线，程序启动 worker 和 Socket 接待线程，输出 Ready。
+3. CPU 采样器建立基线，依次启动 Socket 接待、可选的资源采样线程和分析 worker，输出 Ready。
    主线程在公共窗口、CPU 采样、Memory 采样的最近期限醒来，轮询最多等待 100ms。
    同时到期时先采样和读取 I/O 健康，再排空已可读事件，把 `AnalysisTick` 排在事件之后。
    单独到期的采样只更新分析器。CPU 做差前也会排空事件以关联调度证据。
@@ -72,6 +76,11 @@ JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `
 告警确认恢复后从列表撤下。CPU 和 Memory 的证据缺失也可能使当前告警撤下，可配合
 `status` 区分恢复、尚无样本和数据不可用。无效 runtime 有单独的有效性字段。
 
+daemon 为普通事件设置独立容量，满时丢弃新事件；已接收的消息按 FIFO 排空。
+另预留 8 个普通 tick 槽和一个 final 槽。普通 tick 满时等待出队；每个 tick 带入队时的累计丢弃数。
+资源线程在队列锁内复制深度、峰值、累计计数和时间，锁外按实际间隔计算吞吐量。
+快照在交换指针时另记发布时间，原有业务计数仍按窗口结束时间做差。
+
 ### 事件和样本怎样归窗
 
 - Syscall、Lock、I/O 按完成时间进入左闭右开区间 `[start_ns, end_ns)`。Syscall 的事件头记录
@@ -90,7 +99,7 @@ JSON 和 Markdown 取同一批 `DiagnosisReport`，跨请求对照时先确认 `
   不复用旧热点和样本，不新增触发记录，也不累计恢复次数。读数无效时撤下证据中断的告警。
   `window_diagnoses` 对每种本窗确认的采样异常保留一份证据，优先较高置信度，同级保留首次。
   告警仍有效时也出现在 `diagnoses`，两张列表不能相加作为异常次数。
-- 收到 SIGINT 或 SIGTERM 后，主线程停止 Socket 接待，解除挂载并排空 RingBuffer，
+- 收到 SIGINT 或 SIGTERM 后，主线程停止 Socket 接待，唤醒并回收资源线程，解除挂载并排空 RingBuffer，
   读取最终 I/O 健康计数，发送 final tick，关闭队列并等待 worker。先补齐所有到期的整窗，
   再结算剩余尾窗。尾窗不增加完整窗口数，不触发新的 Syscall 诊断或推进 I/O 恢复，
   有锁数据时保留 Lock 的短时竞争判断。若最后一条已接收的完成事件恰与停机截止点同刻，
