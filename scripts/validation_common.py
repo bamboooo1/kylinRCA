@@ -93,27 +93,19 @@ def query(socket_path, command):
             return json.loads(line)
 
 
-def read_documents(path):
-    """解析标准输出中的连续 JSON 文档；尚未写完的文档由调用方决定是否稍后重试。"""
-    text = path.read_text()
-    decoder = json.JSONDecoder()
-    documents = []
-    while text.strip():
-        text = text.lstrip()
-        document, end = decoder.raw_decode(text)
-        documents.append(document)
-        text = text[end:]
-    return documents
-
-
 def read_daemon_reports(path):
-    """读取逐窗报告。实采期间若跨窗暂存丢失事件，不能按完整证据通过验收。"""
-    documents = read_documents(path)
-    require(all(row["type"] == "daemon_report" for row in documents), "unexpected daemon stdout record")
-    reports = [row["data"] for row in documents]
-    for report in reports:
-        require(report["pending_events"]["capacity_drops"] == 0,
-                f"快照 {report['snapshot_id']} 检测到跨窗暂存容量不足，见 {path}")
+    """逐行读取 daemon 的 NDJSON。末行未写完时抛出解析错误，运行中的采集可以稍后重读。"""
+    reports = []
+    with path.open() as stream:
+        for line in stream:
+            if not line.endswith("\n"):
+                raise json.JSONDecodeError("报告缺少行尾换行符", line, len(line))
+            row = json.loads(line)
+            require(row["type"] == "daemon_report", "unexpected daemon stdout record")
+            report = row["data"]
+            require(report["pending_events"]["capacity_drops"] == 0,
+                    f"快照 {report['snapshot_id']} 检测到跨窗暂存容量不足，见 {path}")
+            reports.append(report)
     return reports
 
 

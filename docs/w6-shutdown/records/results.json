@@ -1,0 +1,650 @@
+{
+  "run": "run-1797754495488649040",
+  "suite": "shutdown",
+  "passed": true,
+  "environment": {
+    "started_utc": "2026-12-20T08:14:55.488732+00:00",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "architecture": "x86_64",
+    "git_commit": "f29c170e9f06eadde8a6f76a7e6fbc64716c18e8",
+    "git_status": "M README.md\n M design.md\n M docs/daemon_socket.md\n M scripts/check_daemon.py\n M scripts/validation_common.py\n M src/kylinrcad.cpp\n M tests/daemon_fixture.cpp\n M tests/daemon_test.py\n?? docs/w6-shutdown/\n?? scripts/check_shutdown.py"
+  },
+  "cases": {
+    "idle-SIGINT": {
+      "pid": 11662,
+      "mode": "idle",
+      "signals": [
+        "SIGINT"
+      ],
+      "trigger_ns": 1685197905456,
+      "shutdown_ms": 113.988871,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "file_conflict_exit": 1,
+      "before": {
+        "threads": [
+          11662,
+          11663,
+          11664
+        ],
+        "fd_count": 5,
+        "programs": [],
+        "snapshot_id": 0,
+        "processed_events": {
+          "syscall": 0,
+          "cpu": 0,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "workload_exits": [],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 1,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 1,
+        "completed_windows": 0,
+        "window_complete": false,
+        "window_end_ns": 1685297877635
+      }
+    },
+    "idle-SIGTERM": {
+      "pid": 11665,
+      "mode": "idle",
+      "signals": [
+        "SIGTERM"
+      ],
+      "trigger_ns": 1685366812764,
+      "shutdown_ms": 113.855228,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "socket_conflict_exit": 1,
+      "before": {
+        "threads": [
+          11665,
+          11666,
+          11667
+        ],
+        "fd_count": 5,
+        "programs": [],
+        "snapshot_id": 0,
+        "processed_events": {
+          "syscall": 0,
+          "cpu": 0,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "workload_exits": [],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 1,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 1,
+        "completed_windows": 0,
+        "window_complete": false,
+        "window_end_ns": 1685466912593
+      }
+    },
+    "partial-SIGINT": {
+      "pid": 11669,
+      "mode": "partial",
+      "signals": [
+        "SIGINT"
+      ],
+      "trigger_ns": 1685533828474,
+      "shutdown_ms": 114.150281,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "client_bytes": 0,
+      "before": {
+        "threads": [
+          11669,
+          11670,
+          11671
+        ],
+        "fd_count": 5,
+        "programs": [],
+        "snapshot_id": 0,
+        "processed_events": {
+          "syscall": 0,
+          "cpu": 0,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "workload_exits": [],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 1,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 1,
+        "completed_windows": 0,
+        "window_complete": false,
+        "window_end_ns": 1685633865642
+      }
+    },
+    "partial-SIGTERM": {
+      "pid": 11672,
+      "mode": "partial",
+      "signals": [
+        "SIGTERM"
+      ],
+      "trigger_ns": 1685701785308,
+      "shutdown_ms": 114.208779,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "client_bytes": 0,
+      "before": {
+        "threads": [
+          11672,
+          11673,
+          11674
+        ],
+        "fd_count": 5,
+        "programs": [],
+        "snapshot_id": 0,
+        "processed_events": {
+          "syscall": 0,
+          "cpu": 0,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "workload_exits": [],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 1,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 1,
+        "completed_windows": 0,
+        "window_complete": false,
+        "window_end_ns": 1685802228830
+      }
+    },
+    "repeat-SIGINT": {
+      "pid": 11675,
+      "mode": "repeat",
+      "signals": [
+        "SIGINT",
+        "SIGINT",
+        "SIGTERM"
+      ],
+      "trigger_ns": 1685869070307,
+      "shutdown_ms": 115.817325,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "client_bytes": 0,
+      "before": {
+        "threads": [
+          11675,
+          11676,
+          11677
+        ],
+        "fd_count": 5,
+        "programs": [],
+        "snapshot_id": 0,
+        "processed_events": {
+          "syscall": 0,
+          "cpu": 0,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "workload_exits": [],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 1,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 1,
+        "completed_windows": 0,
+        "window_complete": false,
+        "window_end_ns": 1685969247637
+      }
+    },
+    "repeat-SIGTERM": {
+      "pid": 11678,
+      "mode": "repeat",
+      "signals": [
+        "SIGTERM",
+        "SIGTERM",
+        "SIGINT"
+      ],
+      "trigger_ns": 1686038775233,
+      "shutdown_ms": 115.595067,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "client_bytes": 0,
+      "before": {
+        "threads": [
+          11678,
+          11679,
+          11680
+        ],
+        "fd_count": 5,
+        "programs": [],
+        "snapshot_id": 0,
+        "processed_events": {
+          "syscall": 0,
+          "cpu": 0,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "workload_exits": [],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 1,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 1,
+        "completed_windows": 0,
+        "window_complete": false,
+        "window_end_ns": 1686138535006
+      }
+    },
+    "core-SIGINT": {
+      "pid": 11692,
+      "mode": "core",
+      "signals": [
+        "SIGINT"
+      ],
+      "trigger_ns": 1686712821095,
+      "shutdown_ms": 314.224492,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "before": {
+        "threads": [
+          11692,
+          11696,
+          11697
+        ],
+        "fd_count": 36,
+        "programs": [
+          34,
+          35,
+          39,
+          41,
+          42,
+          43
+        ],
+        "snapshot_id": 1,
+        "processed_events": {
+          "syscall": 6118,
+          "cpu": 1224,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "programs_released": true,
+      "workload_pids": [
+        11701,
+        11702
+      ],
+      "workload_exits": [
+        -15,
+        -15
+      ],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 2,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 2,
+        "completed_windows": 1,
+        "window_complete": false,
+        "window_end_ns": 1686994706967
+      },
+      "writer_syscalls_by_snapshot": [
+        1106,
+        1320
+      ]
+    },
+    "core-SIGTERM": {
+      "pid": 11714,
+      "mode": "core",
+      "signals": [
+        "SIGTERM"
+      ],
+      "trigger_ns": 1687602766766,
+      "shutdown_ms": 314.219433,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "before": {
+        "threads": [
+          11714,
+          11715,
+          11716
+        ],
+        "fd_count": 36,
+        "programs": [
+          49,
+          50,
+          54,
+          56,
+          57,
+          58
+        ],
+        "snapshot_id": 1,
+        "processed_events": {
+          "syscall": 2980,
+          "cpu": 994,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "programs_released": true,
+      "workload_pids": [
+        11717,
+        11718
+      ],
+      "workload_exits": [
+        -15,
+        -15
+      ],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 2,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 2,
+        "completed_windows": 1,
+        "window_complete": false,
+        "window_end_ns": 1687875338189
+      },
+      "writer_syscalls_by_snapshot": [
+        1198,
+        1485
+      ]
+    },
+    "full-SIGINT": {
+      "pid": 11725,
+      "mode": "full",
+      "signals": [
+        "SIGINT"
+      ],
+      "trigger_ns": 1688479300398,
+      "shutdown_ms": 564.892339,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "before": {
+        "threads": [
+          11725,
+          11726,
+          11727
+        ],
+        "fd_count": 66,
+        "programs": [
+          64,
+          65,
+          69,
+          71,
+          72,
+          73,
+          75,
+          76,
+          77,
+          79,
+          80,
+          81,
+          82
+        ],
+        "snapshot_id": 1,
+        "processed_events": {
+          "syscall": 1695,
+          "cpu": 894,
+          "lock": 3,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "programs_released": true,
+      "workload_pids": [
+        11728,
+        11729
+      ],
+      "workload_exits": [
+        -15,
+        -15
+      ],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 3,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 3,
+        "completed_windows": 2,
+        "window_complete": false,
+        "window_end_ns": 1689031878841,
+        "io_received": 0,
+        "io_emitted": 0
+      },
+      "writer_syscalls_by_snapshot": [
+        1110,
+        1381,
+        1381
+      ],
+      "memory_samples_by_snapshot": [
+        2,
+        0,
+        0
+      ]
+    },
+    "full-SIGTERM": {
+      "pid": 11741,
+      "mode": "full",
+      "signals": [
+        "SIGTERM"
+      ],
+      "trigger_ns": 1689760752359,
+      "shutdown_ms": 565.197017,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "before": {
+        "threads": [
+          11741,
+          11742,
+          11743
+        ],
+        "fd_count": 66,
+        "programs": [
+          88,
+          89,
+          93,
+          95,
+          96,
+          97,
+          99,
+          100,
+          101,
+          103,
+          104,
+          105,
+          106
+        ],
+        "snapshot_id": 1,
+        "processed_events": {
+          "syscall": 2993,
+          "cpu": 861,
+          "lock": 95,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "programs_released": true,
+      "workload_pids": [
+        11744,
+        11745
+      ],
+      "workload_exits": [
+        -15,
+        -15
+      ],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 3,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 3,
+        "completed_windows": 2,
+        "window_complete": false,
+        "window_end_ns": 1690291017553,
+        "io_received": 0,
+        "io_emitted": 0
+      },
+      "writer_syscalls_by_snapshot": [
+        1036,
+        1295,
+        1295
+      ],
+      "memory_samples_by_snapshot": [
+        2,
+        0,
+        0
+      ]
+    },
+    "slow-SIGINT": {
+      "pid": 11748,
+      "mode": "slow",
+      "signals": [
+        "SIGINT"
+      ],
+      "trigger_ns": 1690890588943,
+      "shutdown_ms": 314.277455,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "client_bytes": 14813,
+      "before": {
+        "threads": [
+          11748,
+          11749,
+          11750
+        ],
+        "fd_count": 36,
+        "programs": [
+          112,
+          113,
+          117,
+          119,
+          120,
+          121
+        ],
+        "snapshot_id": 1,
+        "processed_events": {
+          "syscall": 1848,
+          "cpu": 961,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "programs_released": true,
+      "workload_pids": [
+        11751,
+        11752
+      ],
+      "workload_exits": [
+        -15,
+        -15
+      ],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 2,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 2,
+        "completed_windows": 1,
+        "window_complete": false,
+        "window_end_ns": 1691155522092
+      },
+      "writer_syscalls_by_snapshot": [
+        1188,
+        1479
+      ]
+    },
+    "slow-SIGTERM": {
+      "pid": 11769,
+      "mode": "slow",
+      "signals": [
+        "SIGTERM"
+      ],
+      "trigger_ns": 1691767266569,
+      "shutdown_ms": 264.045266,
+      "daemon_exit": 0,
+      "forced_kill": false,
+      "client_bytes": 32903,
+      "before": {
+        "threads": [
+          11769,
+          11770,
+          11771
+        ],
+        "fd_count": 36,
+        "programs": [
+          127,
+          128,
+          132,
+          134,
+          135,
+          136
+        ],
+        "snapshot_id": 1,
+        "processed_events": {
+          "syscall": 10812,
+          "cpu": 2794,
+          "lock": 0,
+          "io": 0
+        }
+      },
+      "remaining_threads": [],
+      "programs_released": true,
+      "workload_pids": [
+        11772,
+        11773
+      ],
+      "workload_exits": [
+        -15,
+        -15
+      ],
+      "socket_removed": true,
+      "lock_released": true,
+      "reports": 2,
+      "final_reports": 1,
+      "passed": true,
+      "final": {
+        "snapshot_id": 2,
+        "completed_windows": 1,
+        "window_complete": false,
+        "window_end_ns": 1692023292968
+      },
+      "writer_syscalls_by_snapshot": [
+        1198,
+        1489
+      ]
+    }
+  }
+}

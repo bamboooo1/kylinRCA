@@ -20,9 +20,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <filesystem>
@@ -30,6 +33,7 @@
 #include <string_view>
 #include <string>
 #include <stdexcept>
+#include <streambuf>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -49,6 +53,78 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 void request_stop(int)
 {
     stop_requested.store(true, std::memory_order_relaxed);
+}
+
+// 在线程启动前为 stderr 管道单独打开非阻塞写端。直接用 F_SETFL 修改继承的描述符，
+// 会连带改变父进程或重定向到同一管道的 stdout。管道不可用时放弃日志，保留报告和清理流程。
+void prepare_log_pipe()
+{
+    struct stat status{};
+    if (fstat(STDERR_FILENO, &status) != 0 || !S_ISFIFO(status.st_mode))
+        return;
+
+    const int fd = open("/proc/self/fd/2", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0 || dup2(fd, STDERR_FILENO) < 0)
+        std::cerr.setstate(std::ios::badbit);
+    if (fd >= 0)
+        close(fd);
+}
+
+// 仅用于直接把 daemon 标准输出接到管道的场景。整条链路只有 worker 写报告，
+// 每次等待可写后至多写 PIPE_BUF 字节，避免大报告卡在一次阻塞写中。
+class ReportPipe final : public std::streambuf {
+public:
+    // 合并报告的前缀、正文和换行，小报告只需等待一次管道可写。
+    ReportPipe() { setp(buffer_, buffer_ + sizeof(buffer_)); }
+
+private:
+    char buffer_[PIPE_BUF];
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point deadline_ = Clock::time_point::max();
+
+    // 正常运行允许读端暂停。停机后所有积压报告共享一次等待预算，给线程回收留出时间。
+    // 读端关闭或超过预算时刷新失败，由分析线程已有的报告错误路径通知主线程。
+    int sync() override
+    {
+        auto data = pbase();
+        while (data != pptr()) {
+            if (stop_requested.load(std::memory_order_relaxed)) {
+                if (deadline_ == Clock::time_point::max())
+                    deadline_ = Clock::now() + std::chrono::seconds(12);
+                if (Clock::now() >= deadline_)
+                    return -1;
+            }
+            pollfd output{STDOUT_FILENO, POLLOUT, 0};
+            const int ready = poll(&output, 1, 100);
+            if (!ready || (ready < 0 && errno == EINTR)) continue;
+            if (ready < 0 || !(output.revents & POLLOUT)) return -1;
+            const auto count = write(STDOUT_FILENO, data, pptr() - data);
+            if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (count <= 0) return -1;
+            data += count;
+        }
+        setp(buffer_, buffer_ + sizeof(buffer_));
+        return 0;
+    }
+
+    // 大报告分块写入，只有上一块成功后才接收下一个字符。
+    int_type overflow(int_type ch) override
+    {
+        if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+        if (sync() != 0) return traits_type::eof();
+        return sputc(traits_type::to_char_type(ch));
+    }
+};
+
+// 主线程在封窗前和解除挂载后同步接收事件。接收器返回负值时记录错误并返回 false，
+// 调用方仍须关闭队列并等待 worker 处理此前已入队的数据。
+bool drain_events(RingBufferConsumer& consumer, Logger& log)
+{
+    const int count = consumer.drain();
+    if (count >= 0)
+        return true;
+    log.log(LogLevel::Error, "daemon", "Ring buffer drain failed: " + std::to_string(count));
+    return false;
 }
 
 // 服务启动和每次输出前核对 systemd 打开的 stdout 与配置路径，防止误轮转其他文件。
@@ -97,6 +173,11 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         const SyscallConfig& syscall_config)
 {
     Logger runtime_log(config.log_level);
+    struct stat output{};
+    const bool is_pipe = fstat(STDOUT_FILENO, &output) == 0 && S_ISFIFO(output.st_mode);
+    ReportPipe pipe_buffer;
+    std::ostream pipe_reports(&pipe_buffer);
+    std::ostream& reports = is_pipe ? pipe_reports : std::cout;
     const auto prepare = std::getenv("KYLINRCA_DIAGNOSES_PATH") ? prepare_diagnoses : nullptr;
     if (prepare) {
         try {
@@ -128,6 +209,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         return config_error;
     }
 
+    // RingBuffer 回调和定时采样都在主线程投递，队列的生命周期覆盖接收器和 worker。
     EventQueue queue(config.event_queue_capacity);
 
     //分别持有对应的 BPF 对象和挂载连接
@@ -195,11 +277,11 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         runtime_log.log(LogLevel::Error, "resource", error.what());
         return 1;
     }
-    // 主线程只负责采集和定时消息，分析线程独占 Analyzer，接待线程只读取统一快照。
+    // worker 写入失败时关闭队列，唤醒等待普通 tick 槽位的主线程。失败状态只在 join 后读取。
     bool worker_failed = false;
-    std::thread worker([&] {
+    const auto analyze = [&] {
         try {
-            analyze_events(queue, analysis_settings, started_ns, snapshots, std::cout, prepare);
+            analyze_events(queue, analysis_settings, started_ns, snapshots, reports, prepare);
         } catch (const std::exception& error) {
             // 输出失败后不再有消费者，关闭队列并通知主线程停止采集。
             worker_failed = true;
@@ -207,12 +289,20 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
             queue.close();
             runtime_log.log(LogLevel::Error, "analysis", error.what());
         }
-    });
+    };
+    // 创建 worker 失败时先析构资源采样器和接待服务，再释放它们借用的快照、队列与日志。
+    std::thread worker;
+    try {
+        worker = std::thread(analyze);
+    } catch (const std::system_error& error) {
+        runtime_log.log(LogLevel::Error, "worker", error.what());
+        return 1;
+    }
     runtime_log.log(LogLevel::Info, "daemon", "Ready");
 
     int result = 0;
 
-    for (;;) {
+    while (!stop_requested.load(std::memory_order_relaxed)) {
         // 最多等待 100ms（设计目的是保证主线程能够及时检查停止标志），取启用模块及公共窗口中最早的期限。
         const auto next = std::min({window.end_ns(), config.enable_cpu ? cpu_clock.end_ns() : UINT64_MAX,
                                     config.enable_memory ? memory_clock.end_ns() : UINT64_MAX});
@@ -251,11 +341,17 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
             }
         }
         // CPU 差分和公共结算都需要先收到采样期间已可读的事件。
-        if (window_due || tick.cpu_due_ns)
-            consumer.drain();
-        queue.push(std::move(tick));
+        if ((window_due || tick.cpu_due_ns) && !drain_events(consumer, runtime_log)) {
+            result = 1;
+            break;
+        }
+        if (!queue.push(std::move(tick), &stop_requested))
+            break;
     }
 
+    // 信号和采集故障共用这条退出路径。停止快照读取者后再处理最后一批事件。
+    stop_requested.store(true, std::memory_order_relaxed);
+    runtime_log.log(LogLevel::Info, "daemon", "Stopping");
     query_server.stop();
     resources.stop();
     // 先停止四类探针继续产生事件，再接收缓冲区尾部，保证已经产生的数据仍能进入分析队列。
@@ -263,8 +359,9 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     cpu_probe.detach();
     lock_probe.detach();
     io_probe.detach();
-    consumer.drain();
-    // 尾部事件处理后结算 Lock 和 I/O 尾窗。退出不补采 Memory，也不算作一次恢复样本。
+    if (!drain_events(consumer, runtime_log))
+        result = 1;
+    // 最后一条消息只带截止时刻和最终 I/O 健康计数。worker 补齐整窗后结算尾窗，不补采样。
     AnalysisTick final_tick{};
     final_tick.timestamp_ns = cpu_monotonic_ns();
     final_tick.final = true;
@@ -277,7 +374,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         }
     }
     queue.push(std::move(final_tick));
-    // 关闭只表示后续不再生产消息，不清空队列；等待分析线程排空并输出最终结果。
+    // 主线程是唯一生产者，至此不再轮询或投递。关闭唤醒等待者，保留队中所有消息。
     queue.close();
     worker.join();
     const auto totals = queue.stats();
@@ -292,6 +389,9 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
 // 模块文件可独立省略或任意顺序传入；重复选项、非法参数和错误文件均明确失败。
 int main(int argc, char** argv)
 {
+    // 日志和报告的读端都可能断开。日志尽力写出，报告失败仍由 worker 报错退出。
+    std::signal(SIGPIPE, SIG_IGN);
+    prepare_log_pipe();
     const std::string_view usage =
         "Usage: kylinrcad [--bpf-dir DIR] [--config PATH] [--cpu-config PATH] [--lock-config PATH]"
         " [--io-config PATH] [--memory-config PATH] [--syscall-config PATH]\n";

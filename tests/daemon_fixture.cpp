@@ -216,6 +216,35 @@ void queue_unified_case(EventQueue& queue, const std::string& phase, const IoPro
     }
 }
 
+// 接在首个恢复窗之后，向尚未启动 worker 的队列投递四类事件和唯一终止消息。
+// 尾部调用全部失败，I/O 均低于延迟阈值，便于检查尾窗是否误触发或推进恢复。
+void queue_shutdown_backlog(EventQueue& queue, const IoProbeHealth& health)
+{
+    for (uint64_t index = 0; index < 1024; ++index) {
+        const auto time = 5 * second_ns + index;
+        syscall_event call{};
+        call.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_SYSCALL, sizeof(call), time, 700, 701};
+        call.syscall_id = SYS_close;
+        call.ret = -1;
+        cpu_event delay{};
+        delay.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_CPU, sizeof(delay), time, 700, 701};
+        delay.kind = CPU_EVENT_RUNQUEUE_DELAY;
+        delay.runqueue_delay_ns = 100;
+        kylinrca_lock_event wait{};
+        wait.header = {KYLINRCA_EVENT_VERSION, EVENT_TYPE_LOCK, sizeof(wait), time, 700, 701};
+        wait.futex_op = FUTEX_WAIT;
+        wait.lock_addr = 0x1000;
+        wait.duration_ns = 100;
+        auto io = make_io_event(time);
+        io.duration_ns = 1;
+        require(queue.push_record(&call, sizeof(call)));
+        require(queue.push_record(&delay, sizeof(delay)));
+        require(queue.push_record(&wait, sizeof(wait)));
+        require(queue.push_record(&io, sizeof(io)));
+    }
+    queue.push(AnalysisTick{5 * second_ns + 500'000'000, std::nullopt, health, true});
+}
+
 // 在一个 5 秒公共窗内安排 5 份 CPU 差分和 10 次 Memory 采样。
 // 前半段出现高占用和 OOM，后半段已恢复。不同的系统 tick 增量用于检验加权。
 void queue_multisample(EventQueue& queue, DaemonAnalysisSettings& settings)
@@ -420,7 +449,12 @@ DaemonSnapshot make_fixture_snapshot(const std::string& phase, std::string* repo
         settings.syscall.min_samples = 10;
         settings.cpu.alert_consecutive_samples = 2;
         settings.cpu.recovery_consecutive_samples = 2;
-        queue_unified_case(queue, phase, health);
+        if (phase == "unified_backlog") {
+            queue_unified_case(queue, "unified_recovery", health);
+            queue_shutdown_backlog(queue, health);
+        } else {
+            queue_unified_case(queue, phase, health);
+        }
     } else if (phase == "busy" || memory_phase) {
         syscall_event historical_call{};
         historical_call.header.pid = 9999;

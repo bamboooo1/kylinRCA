@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""统一 daemon 实采验收入口：Socket、模块配置、五模块共存和开关模式。"""
+"""统一 daemon 实采验收入口，覆盖 Socket、停机、模块配置、五模块共存和开关模式。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -23,6 +23,7 @@ from check_io_probe import run_io_probe
 from check_lock_probe import run_lock_probe
 from check_lock_rca import run_case as run_lock_rca
 from check_memory import run_validation as run_memory
+from check_shutdown import run_shutdown
 from io_validation import detach_loop_image, validate
 from pi_scenarios import SYSCALL_FAILURE_WORKLOAD, run_pi_core_case
 from validation_common import (MODULES, QueryLog, QueryRecorder, query, read_daemon_reports, require, run, save,
@@ -590,7 +591,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--suite", choices=("all", "socket", "config", "io", "io-probe", "modes", "cpu", "lock", "memory", "pi-core"),
+    parser.add_argument("--suite", choices=("all", "socket", "shutdown", "config", "io", "io-probe", "modes",
+                                            "cpu", "lock", "memory", "pi-core"),
                         default="all")
     parser.add_argument("--repeat", type=int, default=3,
                         help="I/O 共存场景的轮数（all 或 io，默认 3），不影响 Lock 等其它场景")
@@ -608,6 +610,8 @@ def main():
         dependencies.update(("fio", "losetup", "stress-ng"))
     if arguments.suite in ("all", "io-probe"):
         dependencies.update(("losetup", "bpftool"))
+    if arguments.suite == "shutdown":
+        dependencies.add("bpftool")
     if arguments.suite in ("all", "config", "cpu"):
         dependencies.add("stress-ng")
     for executable in sorted(dependencies):
@@ -635,6 +639,9 @@ def main():
         if arguments.suite in ("all", "socket"):
             summary["cases"]["socket"] = run_socket_case(arguments.build, output / "socket")
             print("PASS Socket、热点、runtime、重启与退出清理", flush=True)
+        if arguments.suite in ("all", "shutdown"):
+            summary["cases"]["shutdown"] = run_shutdown(arguments.build, output / "shutdown", with_probes=True)
+            print("PASS 双信号停机、负载、重启和资源清理", flush=True)
         if arguments.suite in ("all", "config", "lock"):
             for module in (("lock",) if arguments.suite == "lock" else ("cpu", "lock")):
                 for active in (True, False):

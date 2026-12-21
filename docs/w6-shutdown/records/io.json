@@ -1,0 +1,625 @@
+{
+  "run": "run-1797754671276102217",
+  "suite": "io",
+  "case": "io-01",
+  "environment": {
+    "started_utc": "2026-12-20T08:17:51.276149+00:00",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "architecture": "x86_64",
+    "git_commit": "f29c170e9f06eadde8a6f76a7e6fbc64716c18e8",
+    "git_status": "M README.md\n M design.md\n M docs/daemon_socket.md\n M scripts/check_daemon.py\n M scripts/validation_common.py\n M src/kylinrcad.cpp\n M tests/daemon_fixture.cpp\n M tests/daemon_test.py\n?? docs/w6-shutdown/\n?? scripts/check_shutdown.py"
+  },
+  "signal": "SIGTERM",
+  "passed": true,
+  "cleanup_complete": true,
+  "device": "7:0",
+  "modules": [
+    "cpu",
+    "io",
+    "lock",
+    "memory",
+    "syscall"
+  ],
+  "threshold_us": 100,
+  "min_samples": 10,
+  "socket_queries": 219,
+  "received": 119257,
+  "accepted_samples": 119257,
+  "late_events": 0,
+  "accepted_bytes": 15621578752,
+  "final_io_status": {
+    "received": 119257,
+    "invalid": 0,
+    "late_events": 0,
+    "capacity_drops": 0,
+    "reads": 84,
+    "writes": 119173,
+    "bytes": 15621578752,
+    "probe": {
+      "pending": 0,
+      "issue": 119257,
+      "complete": 119257,
+      "partial": 0,
+      "requeue": 0,
+      "unmatched": 92,
+      "map_update_fail": 0,
+      "map_delete_fail": 0,
+      "ringbuf_drop": 0,
+      "bad_timestamp": 0,
+      "read_fail": 0,
+      "emitted": 119257,
+      "reissue": 0,
+      "requeued_completed": 0,
+      "completed_requeues": 0,
+      "max_requeues": 0,
+      "unexpected_reissue": 0,
+      "release_cleanup": 0
+    }
+  },
+  "fio": {
+    "jobs": [
+      {
+        "error": 0,
+        "write": {
+          "io_bytes": 15620243456
+        }
+      }
+    ]
+  },
+  "windows": [
+    {
+      "snapshot_id": 1,
+      "completed_windows": 1,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1860998857086,
+        "window_end_ns": 1861998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 2,
+      "completed_windows": 2,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1861998857086,
+        "window_end_ns": 1862998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 3,
+      "completed_windows": 3,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1862998857086,
+        "window_end_ns": 1863998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [
+          {
+            "device": "7:0",
+            "dev_major": 7,
+            "dev_minor": 0,
+            "sample_count": 864,
+            "bytes": 108408832,
+            "reads": 42,
+            "writes": 822,
+            "error_count": 0,
+            "avg_duration_ns": 20073123,
+            "p95_duration_ns": 24552402,
+            "p99_duration_ns": 26036141,
+            "window_abnormal": true,
+            "abnormal_windows": 1
+          }
+        ],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 4,
+      "completed_windows": 4,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1863998857086,
+        "window_end_ns": 1864998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [
+          {
+            "device": "7:0",
+            "dev_major": 7,
+            "dev_minor": 0,
+            "sample_count": 31554,
+            "bytes": 4135845888,
+            "reads": 0,
+            "writes": 31554,
+            "error_count": 0,
+            "avg_duration_ns": 1651832,
+            "p95_duration_ns": 3155290,
+            "p99_duration_ns": 5719587,
+            "window_abnormal": true,
+            "abnormal_windows": 2
+          }
+        ],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 5,
+      "completed_windows": 5,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1864998857086,
+        "window_end_ns": 1865998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [
+          {
+            "device": "7:0",
+            "dev_major": 7,
+            "dev_minor": 0,
+            "sample_count": 35908,
+            "bytes": 4706533376,
+            "reads": 0,
+            "writes": 35908,
+            "error_count": 0,
+            "avg_duration_ns": 1416227,
+            "p95_duration_ns": 2933769,
+            "p99_duration_ns": 3563506,
+            "window_abnormal": true
+          }
+        ],
+        "diagnoses": [
+          {
+            "type": "IO_LATENCY",
+            "target": {
+              "kind": "device",
+              "dev_major": 7,
+              "dev_minor": 0
+            },
+            "window": {
+              "start_ns": 1864998857086,
+              "end_ns": 1865998857086
+            },
+            "confidence": "high",
+            "evidence": {
+              "sample_count": 35908,
+              "p95_duration_ns": 2933769,
+              "p99_duration_ns": 3563506,
+              "invalid_events": 0,
+              "late_events": 0,
+              "capacity_drops": 0,
+              "abnormal_windows": 3,
+              "recovery_windows": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "snapshot_id": 6,
+      "completed_windows": 6,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1865998857086,
+        "window_end_ns": 1866998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [
+          {
+            "device": "7:0",
+            "dev_major": 7,
+            "dev_minor": 0,
+            "sample_count": 37001,
+            "bytes": 4849795072,
+            "reads": 0,
+            "writes": 37001,
+            "error_count": 0,
+            "avg_duration_ns": 1368100,
+            "p95_duration_ns": 2817021,
+            "p99_duration_ns": 3428430,
+            "window_abnormal": true
+          }
+        ],
+        "diagnoses": [
+          {
+            "type": "IO_LATENCY",
+            "target": {
+              "kind": "device",
+              "dev_major": 7,
+              "dev_minor": 0
+            },
+            "window": {
+              "start_ns": 1865998857086,
+              "end_ns": 1866998857086
+            },
+            "confidence": "high",
+            "evidence": {
+              "sample_count": 37001,
+              "p95_duration_ns": 2817021,
+              "p99_duration_ns": 3428430,
+              "invalid_events": 0,
+              "late_events": 0,
+              "capacity_drops": 0,
+              "abnormal_windows": 3,
+              "recovery_windows": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "snapshot_id": 7,
+      "completed_windows": 7,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1866998857086,
+        "window_end_ns": 1867998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [
+          {
+            "device": "7:0",
+            "dev_major": 7,
+            "dev_minor": 0,
+            "sample_count": 13930,
+            "bytes": 1820995584,
+            "reads": 42,
+            "writes": 13888,
+            "error_count": 0,
+            "avg_duration_ns": 2200338,
+            "p95_duration_ns": 4981011,
+            "p99_duration_ns": 7023094,
+            "window_abnormal": true
+          }
+        ],
+        "diagnoses": [
+          {
+            "type": "IO_LATENCY",
+            "target": {
+              "kind": "device",
+              "dev_major": 7,
+              "dev_minor": 0
+            },
+            "window": {
+              "start_ns": 1866998857086,
+              "end_ns": 1867998857086
+            },
+            "confidence": "high",
+            "evidence": {
+              "sample_count": 13930,
+              "p95_duration_ns": 4981011,
+              "p99_duration_ns": 7023094,
+              "invalid_events": 0,
+              "late_events": 0,
+              "capacity_drops": 0,
+              "abnormal_windows": 3,
+              "recovery_windows": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "snapshot_id": 8,
+      "completed_windows": 8,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1867998857086,
+        "window_end_ns": 1868998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": [
+          {
+            "type": "IO_LATENCY",
+            "target": {
+              "kind": "device",
+              "dev_major": 7,
+              "dev_minor": 0
+            },
+            "window": {
+              "start_ns": 1866998857086,
+              "end_ns": 1867998857086
+            },
+            "confidence": "high",
+            "evidence": {
+              "sample_count": 13930,
+              "p95_duration_ns": 4981011,
+              "p99_duration_ns": 7023094,
+              "invalid_events": 0,
+              "late_events": 0,
+              "capacity_drops": 0,
+              "abnormal_windows": 0,
+              "recovery_windows": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "snapshot_id": 9,
+      "completed_windows": 9,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1868998857086,
+        "window_end_ns": 1869998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": [
+          {
+            "type": "IO_LATENCY",
+            "target": {
+              "kind": "device",
+              "dev_major": 7,
+              "dev_minor": 0
+            },
+            "window": {
+              "start_ns": 1866998857086,
+              "end_ns": 1867998857086
+            },
+            "confidence": "high",
+            "evidence": {
+              "sample_count": 13930,
+              "p95_duration_ns": 4981011,
+              "p99_duration_ns": 7023094,
+              "invalid_events": 0,
+              "late_events": 0,
+              "capacity_drops": 0,
+              "abnormal_windows": 0,
+              "recovery_windows": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "snapshot_id": 10,
+      "completed_windows": 10,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1869998857086,
+        "window_end_ns": 1870998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 11,
+      "completed_windows": 11,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1870998857086,
+        "window_end_ns": 1871998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 12,
+      "completed_windows": 12,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1871998857086,
+        "window_end_ns": 1872998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 13,
+      "completed_windows": 13,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1872998857086,
+        "window_end_ns": 1873998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 14,
+      "completed_windows": 14,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1873998857086,
+        "window_end_ns": 1874998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 15,
+      "completed_windows": 15,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1874998857086,
+        "window_end_ns": 1875998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 16,
+      "completed_windows": 16,
+      "final": false,
+      "cpu_samples": 1,
+      "memory_samples": 1,
+      "io": {
+        "window_start_ns": 1875998857086,
+        "window_end_ns": 1876998857086,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": true,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    },
+    {
+      "snapshot_id": 17,
+      "completed_windows": 16,
+      "final": true,
+      "cpu_samples": 0,
+      "memory_samples": 0,
+      "io": {
+        "window_start_ns": 1876998857086,
+        "window_end_ns": 1877815998180,
+        "latency_threshold_ns": 100000,
+        "min_samples": 10,
+        "alert_consecutive_windows": 3,
+        "recovery_consecutive_windows": 3,
+        "window_complete": false,
+        "invalid_events": 0,
+        "late_events": 0,
+        "capacity_drops": 0,
+        "devices": [],
+        "diagnoses": []
+      }
+    }
+  ]
+}

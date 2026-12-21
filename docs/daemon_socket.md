@@ -293,13 +293,14 @@ sudo python3 -B scripts/check_daemon.py --build build --suite all
 ```
 
 非特权回归包含五模块合成事件、JSON/Markdown 对照、配置、窗口边界、并发快照、慢连接、
-分段协议及 Socket 清理。`all` 运行一套综合功能回归，包括 Socket、模块配置、
+分段协议及 Socket 清理。`all` 运行一套综合功能回归，包括 Socket、停机、模块配置、
 CPU 压力和原始探针、I/O、Lock、Memory 与开关模式。需要 BPF、BTF、临时 loop 权限和
 `stress-ng`、`fio`、`losetup`、`bpftool`。结果默认保存在 `/tmp/kylinrca-daemon-validation/run-*/results.json`，
 同目录保存环境、配置、[验收查询日志](#验收查询日志)和分场景日志。
 
 ```bash
 sudo python3 -B scripts/check_daemon.py --build build --suite cpu
+sudo python3 -B scripts/check_daemon.py --build build --suite shutdown
 sudo python3 -B scripts/check_daemon.py --build build --suite io --repeat 1
 sudo python3 -B scripts/check_daemon.py --build build --suite io-probe
 sudo python3 -B scripts/check_daemon.py --build build --suite lock
@@ -307,6 +308,8 @@ sudo python3 -B scripts/check_daemon.py --build build --suite memory
 sudo python3 -B scripts/check_daemon.py --build build-core --suite pi-core
 ```
 
+- [停机专项](w6-shutdown/README.md)在同一路径连续启动临时 daemon，覆盖 SIGINT、SIGTERM、重复信号、
+  慢客户端及带负载退出。接待线程先退出，最终报告从本轮 `daemon.json` 的最后一行核对。
 - `--repeat` 只控制 `all` 或 `io` 中的 I/O 共存轮数，默认三轮，每轮以新建的 128 MiB loop 镜像运行 fio。
   I/O 测试阈值写入临时配置。综合用例里的 pthread 竞争和无竞争对照各运行一次。
 - 需要重复 Lock 原始事件和分析回放时，用 `sudo python3 -B scripts/check_lock_rca.py --build-dir build --rounds 3`。

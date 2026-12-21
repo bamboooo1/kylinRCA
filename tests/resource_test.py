@@ -1,4 +1,5 @@
 """用仅启用 Memory 的正式 daemon 对照资源记录、CLI、业务窗口和长周期停机。"""
+import fcntl
 import json
 from pathlib import Path
 import signal
@@ -8,7 +9,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from validation_common import read_daemon_reports, require, run, start_daemon, stop_monitor
+from check_shutdown import check_shutdown_sequence
+from validation_common import read_daemon_reports, require, run, start_daemon, stop_monitor, write_case_config
 
 DAEMON, CLIENT = map(Path, sys.argv[1:])
 
@@ -18,10 +20,9 @@ def scenario(root, enabled, interval):
     sock = root / "daemon.sock"
     output = root / "resources.ndjson"
     config = root / "daemon.conf"
-    config.write_text(f"socket_path={sock}\nwindow_ms=200\nenable_memory=true\n"
-                      "enable_syscall=false\nenable_cpu=false\nenable_lock=false\nenable_io=false\n"
-                      f"enable_resource_monitor={str(enabled).lower()}\n"
-                      f"resource_interval_ms={interval}\nresource_output_path={output}\n")
+    write_case_config(config, ["memory"], socket_path=sock, window_ms=200,
+                      enable_resource_monitor=str(enabled).lower(),
+                      resource_interval_ms=interval, resource_output_path=output)
     # 将 Memory 扫描放在两次资源读数之间，以免在整秒统计到扫描其他进程的临时 FD。
     memory = root / "memory.conf"
     memory.write_text("sample_interval_ms=1500\n")
@@ -73,10 +74,59 @@ def scenario(root, enabled, interval):
             samples = [row["memory"]["sample_count"] for row in reports if row["memory"]]
             require(samples == [1], "1500 ms 的 Memory 样本应只出现在一个窗口中")
         require(all("diagnoses" in row and "cpu_percent" not in row for row in reports), "诊断流被污染")
-        require(sum(row["final"] for row in reports) == 1 and reports[-1]["final"], "尾窗异常")
+        check_shutdown_sequence(reports)
         require(not sock.exists(), "Socket 残留")
     finally:
         stop_monitor(process)
+
+
+def shutdown_backpressure(root, disconnect):
+    """暂停读报告直至普通 tick 满额，验证回收采样器不依赖 worker 能否写出尾窗。"""
+    sock = root / "daemon.sock"
+    output = root / "resources.ndjson"
+    config = root / "daemon.conf"
+    write_case_config(config, ["memory"], socket_path=sock, window_ms=20, enable_resource_monitor="true",
+                      resource_interval_ms=1000, resource_output_path=output)
+    with subprocess.Popen([DAEMON, "--config", config], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            fcntl.fcntl(process.stdout, fcntl.F_SETPIPE_SZ, 4096)
+            deadline = time.monotonic() + 4
+            while True:
+                data = output.read_bytes() if output.exists() else b""
+                if data.endswith(b"\n") and json.loads(data.splitlines()[-1])["queued_ticks"] == 8:
+                    break
+                require(process.poll() is None and time.monotonic() < deadline, "未能阻塞分析线程并填满 tick")
+                time.sleep(.02)
+            process.terminate()
+            proc = Path("/proc") / str(process.pid)
+            deadline = time.monotonic() + 2
+            while sock.exists() or len(list((proc / "task").iterdir())) != 2:
+                require(process.poll() is None and time.monotonic() < deadline, "停机被普通 tick 阻塞")
+                time.sleep(.02)
+            require(output not in (fd.resolve() for fd in (proc / "fd").iterdir()), "资源文件未关闭")
+            after_join = output.read_bytes()
+            if disconnect:
+                process.stdout.close()
+                require(process.wait(timeout=3) == 1 and b"Cannot write daemon reports" in process.stderr.read(),
+                        "管道读端关闭时未按报告错误退出")
+                return
+            # 主线程还在等待 worker。跨过下个采样期限后再次请求停机，再恢复读取。
+            time.sleep(1.1)
+            process.send_signal(signal.SIGINT)
+            reports, errors = process.communicate(timeout=5)
+            require(process.returncode == 0, errors.decode())
+            require(after_join == output.read_bytes() and not sock.exists(), "回收后资源输出或 Socket 异常")
+            (root / "daemon.json").write_bytes(reports)
+            rows = read_daemon_reports(root / "daemon.json")
+            require(len(rows) > 8, "缺少积压报告")
+            check_shutdown_sequence(rows)
+        finally:
+            stop_monitor(process)
+
+
+for disconnected in (False, True):
+    with tempfile.TemporaryDirectory() as directory:
+        shutdown_backpressure(Path(directory), disconnected)
 
 
 for active, period in ((False, 1000), (True, 1000), (True, 60000)):

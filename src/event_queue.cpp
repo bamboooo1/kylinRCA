@@ -1,6 +1,7 @@
 #include "event_queue.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
@@ -51,7 +52,7 @@ QueueStats EventQueue::stats() const
 }
 
 // 主线程按到达顺序入队。保留已接收的事件，防止淘汰旧记录破坏先前 tick 的统计边界。
-bool EventQueue::push(QueuedEvent event)
+bool EventQueue::push(QueuedEvent event, const std::atomic<bool>* stop_requested)
 {
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -60,8 +61,11 @@ bool EventQueue::push(QueuedEvent event)
         if (is_tick) {
             auto& tick = std::get<AnalysisTick>(event);
             // tick 可能携带整份采样数据，单独限制在途数量。最后一条无需等待即可收尾。
-            if (capacity_ && !tick.final) {
-                tick_space_.wait(lock, [this] { return closed_ || stats_.ticks < tick_limit; });
+            while (capacity_ && !tick.final && stats_.ticks >= tick_limit) {
+                // 信号处理函数不能通知条件变量。满载时沿用主循环的停止检查间隔。
+                if (stop_requested && stop_requested->load(std::memory_order_relaxed))
+                    return false;
+                tick_space_.wait_for(lock, std::chrono::milliseconds(100));
                 if (closed_) return false;
             }
             tick.queue_dropped = stats_.dropped;
