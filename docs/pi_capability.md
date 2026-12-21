@@ -2,6 +2,8 @@
 
 ## 当前部署与验收
 
+W6 的 systemd 安装、配置重启、实采、卸载和独立场景归档见 [安装版服务验收](w6-pi/README.md)。下方核心部署脚本会启动自己的 daemon。
+
 在目标 Pi 上使用 64 位 ARM 用户空间及带可读 BTF 的内核。应用依据目标内核的 BTF 完成 CO-RE 重定位。
 确认安装 C++ 编译器、CMake、带 BPF 后端的 Clang、bpftool、pkg-config、libbpf 开发包和 Python 3。
 历史 Pi 3 的原厂内核缺少 BTF，换用支持 BTF 的内核后才完成核心实采；下面的历史记录保留原始口径。
