@@ -232,3 +232,5 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
   重复查询仍会校验响应，日志通过行号引用原文，减少测试写入对可用内存的影响。
 
 Pi 轻量场景由 `scripts/pi_scenarios.py` 编排正式 daemon、实际负载与 CLI，各 `scenarios/*.sh` 入口只转发参数。组合 `pi-core` 与 CPU、Syscall 单项共用进程管理和采集断言，Memory 复用自己的阶段验证。实采证据格式见 [Pi 验收说明](docs/pi_capability.md#w5-issue-54五类轻量验收)。
+
+[Pi 安装版验收](docs/w6-pi/README.md)由 `scripts/check_pi_service.py` 复用上述 CPU、Syscall 负载和证据提取逻辑。daemon 由 systemd 管理，验收脚本通过安装版 CLI 查询，并将 MainPID、启动时间和单元调用 ID 绑定到同一轮采集。全流程模式复用正式安装器及停机专项的资源释放和尾窗检查。
