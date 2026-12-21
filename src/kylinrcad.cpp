@@ -55,6 +55,21 @@ void request_stop(int)
     stop_requested.store(true, std::memory_order_relaxed);
 }
 
+// 在线程启动前为 stderr 管道单独打开非阻塞写端。直接用 F_SETFL 修改继承的描述符，
+// 会连带改变父进程或重定向到同一管道的 stdout。管道不可用时放弃日志，保留报告和清理流程。
+void prepare_log_pipe()
+{
+    struct stat status{};
+    if (fstat(STDERR_FILENO, &status) != 0 || !S_ISFIFO(status.st_mode))
+        return;
+
+    const int fd = open("/proc/self/fd/2", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0 || dup2(fd, STDERR_FILENO) < 0)
+        std::cerr.setstate(std::ios::badbit);
+    if (fd >= 0)
+        close(fd);
+}
+
 // 仅用于直接把 daemon 标准输出接到管道的场景。整条链路只有 worker 写报告，
 // 每次等待可写后至多写 PIPE_BUF 字节，避免大报告卡在一次阻塞写中。
 class ReportPipe final : public std::streambuf {
@@ -160,8 +175,6 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     Logger runtime_log(config.log_level);
     struct stat output{};
     const bool is_pipe = fstat(STDOUT_FILENO, &output) == 0 && S_ISFIFO(output.st_mode);
-    if (is_pipe)
-        std::signal(SIGPIPE, SIG_IGN);
     ReportPipe pipe_buffer;
     std::ostream pipe_reports(&pipe_buffer);
     std::ostream& reports = is_pipe ? pipe_reports : std::cout;
@@ -376,6 +389,9 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
 // 模块文件可独立省略或任意顺序传入；重复选项、非法参数和错误文件均明确失败。
 int main(int argc, char** argv)
 {
+    // 日志和报告的读端都可能断开。日志尽力写出，报告失败仍由 worker 报错退出。
+    std::signal(SIGPIPE, SIG_IGN);
+    prepare_log_pipe();
     const std::string_view usage =
         "Usage: kylinrcad [--bpf-dir DIR] [--config PATH] [--cpu-config PATH] [--lock-config PATH]"
         " [--io-config PATH] [--memory-config PATH] [--syscall-config PATH]\n";

@@ -34,6 +34,10 @@ python3 -B scripts/check_memory.py --build build/shutdown
   最终报告写入失败时清理入口并返回 1。
 - 真实 Memory 单模块用例把采样和窗口都设为 60 秒，在首个期限前触发退出。
   另行执行的 `check_memory.py` 会实际采样，验证带负载告警、恢复和退出。
+- `test_shutdown_with_stderr_pipe` 将 stdout 接到普通文件，启用资源采样，等到 `Ready` 后
+  分别关闭 stderr 读端、填满管道并暂停读取、保持正常读取。每种情况各发一次 SIGINT 和 SIGTERM，
+  要求 3 秒内退出且返回 0、Socket 已删除、末行是唯一最终报告。正常管道还须收到一次 `Stopping`。
+  父进程保留的写端应维持阻塞模式。
 - `resource_monitor` 暂停读取 stdout，等资源记录显示 8 个普通 tick 槽已满再发 SIGTERM。
   读端仍暂停时要求 Socket 已删除、资源文件已关闭，进程仅剩主线程与 worker。
   跨过下次资源采样期限后再发 SIGINT 并恢复读取，要求资源文件不再增长、报告连续且只结算一次。
@@ -90,6 +94,15 @@ sudo python3 -B scripts/check_shutdown_service.py --build build/shutdown
 restart 耗时含 systemctl 命令开销，不含新进程发布首窗的等待。
 
 ## 合入 #71 后的 WSL 联调
+
+### PR #72 日志管道回归
+
+2026-12-21 在 WSL2 x86_64 复现。提交 `67e0cdd` 在 stderr 读端关闭时因 SIGPIPE 终止，
+在管道写满时等待超过 15 秒，两种情况都未清理 Socket 或输出最终报告。修复后双信号下的
+正常、断开、写满共 6 个组合全部通过。另将管道在启动前填满，等首窗报告写出再排空日志管道，
+两种信号下均恢复输出 `Stopping`。用户级临时 systemd 单元 restart 和 stop 均以 0 退出。
+
+### 资源采样与停机
 
 2026-12-20 至 21 日，WSL2 x86_64，基于合并提交 `9de5731` 的开发工作区。
 完整构建 `build/shutdown-71` 和 Core-only 构建 `build/shutdown-71-core` 的 CTest 均通过 31/31。
