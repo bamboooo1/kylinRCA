@@ -1014,7 +1014,7 @@ class DaemonPipelineTest(unittest.TestCase):
         self.assertFalse(final["io"]["window_complete"])
 
     def test_shutdown_evidence_rejects_damaged_reports(self):
-        """用正式报告流模拟实采证据，检查截断、粘行、重复最终报告和 I/O 数量不符都会失败。"""
+        """用正式报告流检查截断、粘行、重复结算、队列丢失、暂存残留和 I/O 数量不符。"""
         stream = subprocess.check_output([FIXTURE, "--report-stream", "unified_backlog"], text=True, timeout=5)
         rows = [json.loads(line) for line in stream.splitlines()]
         health = rows[-1]["data"]["io_health"]
@@ -1031,21 +1031,27 @@ class DaemonPipelineTest(unittest.TestCase):
                 output.write_text(damaged)
                 with self.assertRaises(ValueError):
                     check_shutdown_reports(directory, result)
+            pending = rows[-1]["data"]["pending_events"]
+            for change in ({"queue_dropped": 1}, {"pending_events": {**pending, "depth": 1}}):
+                final = json.loads(lines[-1])
+                final["data"].update(change)
+                output.write_text("".join(lines[:-1]) + json.dumps(final) + "\n")
+                with self.assertRaises(ValueError):
+                    check_shutdown_reports(directory, result)
 
     def test_real_shutdown_and_restart(self):
-        """无需 BPF 权限，复用实采脚本验证空闲、半条请求、重复信号和冲突后的连续重启。"""
+        """无需 BPF 权限，复用实采脚本验证资源等待、空闲、半条请求、重复信号和冲突后的重启。"""
         with tempfile.TemporaryDirectory(prefix="krca-stop-") as name:
             results = run_shutdown(Path(DAEMON).parent, Path(name) / "shutdown", with_probes=False)
-            self.assertEqual(len(results), 6)
+            self.assertEqual(len(results), 8)
 
     def test_report_write_failure_returns_error_after_cleanup(self):
         """让最终 NDJSON 刷盘失败，验证主线程已经清理 Socket，且不会把报告丢失判为成功。"""
         with tempfile.TemporaryDirectory(prefix="krca-output-") as name:
             directory = Path(name)
             path = directory / "daemon.sock"
-            (directory / "daemon.conf").write_text(
-                f"socket_path={path}\nwindow_ms=60000\nenable_memory=true\nenable_cpu=false\n"
-                "enable_lock=false\nenable_io=false\nenable_syscall=false\n")
+            write_case_config(directory / "daemon.conf", ["memory"], socket_path=path, window_ms=60000,
+                              enable_resource_monitor="true", resource_output_path=directory / "resources.ndjson")
             daemon = start_daemon(Path(DAEMON).parent, directory, reports_name="/dev/full")
             try:
                 daemon.terminate()

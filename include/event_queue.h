@@ -6,6 +6,7 @@
 #include "io/collector.h"
 #include "memory/collector.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
@@ -49,8 +50,9 @@ public:
     QueueStats stats() const;
     // 接收线程校验内核记录并复制；协议错误、队列满或关闭时返回 false，仅满额计入 dropped。
     bool push_record(const void* data, std::size_t size);
-    // 普通事件满额或队列关闭时返回 false。普通 tick 等待独立槽位，唯一 final tick 可直接入队。
-    bool push(QueuedEvent event);
+    // 普通事件满额或队列关闭时返回 false。daemon 投递普通 tick 时传入停止标志，
+    // 等待槽位期间收到停止请求可取消尚未入队的 tick。唯一 final tick 不等普通槽位。
+    bool push(QueuedEvent event, const std::atomic<bool>* stop_requested = nullptr);
     // 立即尝试取出队首消息；没有消息就返回空，不等待。
     std::optional<QueuedEvent> try_pop();
     // 分析线程等待并取出队首消息；只有队列关闭且已排空时才返回空并结束处理循环。

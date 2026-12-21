@@ -20,9 +20,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <filesystem>
@@ -30,6 +33,7 @@
 #include <string_view>
 #include <string>
 #include <stdexcept>
+#include <streambuf>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -50,6 +54,52 @@ void request_stop(int)
 {
     stop_requested.store(true, std::memory_order_relaxed);
 }
+
+// 仅用于直接把 daemon 标准输出接到管道的场景。整条链路只有 worker 写报告，
+// 每次等待可写后至多写 PIPE_BUF 字节，避免大报告卡在一次阻塞写中。
+class ReportPipe final : public std::streambuf {
+public:
+    // 合并报告的前缀、正文和换行，小报告只需等待一次管道可写。
+    ReportPipe() { setp(buffer_, buffer_ + sizeof(buffer_)); }
+
+private:
+    char buffer_[PIPE_BUF];
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point deadline_ = Clock::time_point::max();
+
+    // 正常运行允许读端暂停。停机后所有积压报告共享一次等待预算，给线程回收留出时间。
+    // 读端关闭或超过预算时刷新失败，由分析线程已有的报告错误路径通知主线程。
+    int sync() override
+    {
+        auto data = pbase();
+        while (data != pptr()) {
+            if (stop_requested.load(std::memory_order_relaxed)) {
+                if (deadline_ == Clock::time_point::max())
+                    deadline_ = Clock::now() + std::chrono::seconds(12);
+                if (Clock::now() >= deadline_)
+                    return -1;
+            }
+            pollfd output{STDOUT_FILENO, POLLOUT, 0};
+            const int ready = poll(&output, 1, 100);
+            if (!ready || (ready < 0 && errno == EINTR)) continue;
+            if (ready < 0 || !(output.revents & POLLOUT)) return -1;
+            const auto count = write(STDOUT_FILENO, data, pptr() - data);
+            if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (count <= 0) return -1;
+            data += count;
+        }
+        setp(buffer_, buffer_ + sizeof(buffer_));
+        return 0;
+    }
+
+    // 大报告分块写入，只有上一块成功后才接收下一个字符。
+    int_type overflow(int_type ch) override
+    {
+        if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+        if (sync() != 0) return traits_type::eof();
+        return sputc(traits_type::to_char_type(ch));
+    }
+};
 
 // 主线程在封窗前和解除挂载后同步接收事件。接收器返回负值时记录错误并返回 false，
 // 调用方仍须关闭队列并等待 worker 处理此前已入队的数据。
@@ -108,6 +158,13 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         const SyscallConfig& syscall_config)
 {
     Logger runtime_log(config.log_level);
+    struct stat output{};
+    const bool is_pipe = fstat(STDOUT_FILENO, &output) == 0 && S_ISFIFO(output.st_mode);
+    if (is_pipe)
+        std::signal(SIGPIPE, SIG_IGN);
+    ReportPipe pipe_buffer;
+    std::ostream pipe_reports(&pipe_buffer);
+    std::ostream& reports = is_pipe ? pipe_reports : std::cout;
     const auto prepare = std::getenv("KYLINRCA_DIAGNOSES_PATH") ? prepare_diagnoses : nullptr;
     if (prepare) {
         try {
@@ -211,7 +268,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     bool worker_failed = false;
     const auto analyze = [&] {
         try {
-            analyze_events(queue, analysis_settings, started_ns, snapshots, std::cout, prepare);
+            analyze_events(queue, analysis_settings, started_ns, snapshots, reports, prepare);
         } catch (const std::exception& error) {
             // 输出失败后不再有消费者，关闭队列并通知主线程停止采集。
             worker_failed = true;
@@ -275,10 +332,12 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
             result = 1;
             break;
         }
-        queue.push(std::move(tick));
+        if (!queue.push(std::move(tick), &stop_requested))
+            break;
     }
 
     // 信号和采集故障共用这条退出路径。停止快照读取者后再处理最后一批事件。
+    stop_requested.store(true, std::memory_order_relaxed);
     runtime_log.log(LogLevel::Info, "daemon", "Stopping");
     query_server.stop();
     resources.stop();

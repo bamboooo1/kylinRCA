@@ -1,0 +1,617 @@
+{
+  "environment": {
+    "started_utc": "2026-12-21T04:57:35.685135+00:00",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "architecture": "x86_64",
+    "build": "shutdown-71",
+    "git_commit": "9de5731737baf93c694d65ec34e4e4af052989e4",
+    "git_status": "M README.md\n M design.md\n M docs/module_configuration.md\n M docs/w6-shutdown/README.md\n M include/event_queue.h\n M scripts/check_shutdown.py\n M src/event_queue.cpp\n M src/kylinrcad.cpp\n M tests/daemon_test.py\n M tests/resource_test.py\n?? scripts/check_shutdown_service.py"
+  },
+  "shutdown": {
+    "run": "run-1797829055684991303",
+    "cases": {
+      "idle-SIGINT": {
+        "pid": 256164,
+        "signals": [
+          "SIGINT"
+        ],
+        "trigger_ns": 76245393236156,
+        "shutdown_ms": 114.212187,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 0,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "file_conflict_exit": 1,
+        "passed": true,
+        "thread_count": 3,
+        "fd_count": 5,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "idle-SIGTERM": {
+        "pid": 256167,
+        "signals": [
+          "SIGTERM"
+        ],
+        "trigger_ns": 76245566443954,
+        "shutdown_ms": 114.173268,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 0,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "socket_conflict_exit": 1,
+        "passed": true,
+        "thread_count": 3,
+        "fd_count": 5,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "resource-SIGINT": {
+        "pid": 256171,
+        "signals": [
+          "SIGINT"
+        ],
+        "trigger_ns": 76245734821155,
+        "shutdown_ms": 114.329811,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 6,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "resource-SIGTERM": {
+        "pid": 256175,
+        "signals": [
+          "SIGTERM"
+        ],
+        "trigger_ns": 76245903220164,
+        "shutdown_ms": 114.351424,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 6,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "partial-SIGINT": {
+        "pid": 256179,
+        "signals": [
+          "SIGINT"
+        ],
+        "trigger_ns": 76246071420796,
+        "shutdown_ms": 114.062259,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 0,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "passed": true,
+        "thread_count": 3,
+        "fd_count": 5,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "partial-SIGTERM": {
+        "pid": 256182,
+        "signals": [
+          "SIGTERM"
+        ],
+        "trigger_ns": 76246240275412,
+        "shutdown_ms": 114.307908,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 0,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "passed": true,
+        "thread_count": 3,
+        "fd_count": 5,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "repeat-SIGINT": {
+        "pid": 256199,
+        "signals": [
+          "SIGINT",
+          "SIGINT",
+          "SIGTERM"
+        ],
+        "trigger_ns": 76246409840583,
+        "shutdown_ms": 115.674934,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 6,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "repeat-SIGTERM": {
+        "pid": 256203,
+        "signals": [
+          "SIGTERM",
+          "SIGTERM",
+          "SIGINT"
+        ],
+        "trigger_ns": 76246580438300,
+        "shutdown_ms": 115.685895,
+        "daemon_exit": 0,
+        "reports": 1,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 6,
+        "programs": [],
+        "pending_depth_by_snapshot": [
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "core-SIGINT": {
+        "pid": 256211,
+        "signals": [
+          "SIGINT"
+        ],
+        "trigger_ns": 76247256141978,
+        "shutdown_ms": 314.263128,
+        "daemon_exit": 0,
+        "reports": 2,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 0,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "programs_released": true,
+        "passed": true,
+        "thread_count": 3,
+        "fd_count": 36,
+        "programs": [
+          562,
+          563,
+          567,
+          569,
+          570,
+          571
+        ],
+        "pending_depth_by_snapshot": [
+          10,
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "core-SIGTERM": {
+        "pid": 256240,
+        "signals": [
+          "SIGTERM"
+        ],
+        "trigger_ns": 76248237487343,
+        "shutdown_ms": 314.205894,
+        "daemon_exit": 0,
+        "reports": 2,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 0,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "programs_released": true,
+        "passed": true,
+        "thread_count": 3,
+        "fd_count": 36,
+        "programs": [
+          577,
+          578,
+          582,
+          584,
+          585,
+          586
+        ],
+        "pending_depth_by_snapshot": [
+          19,
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "full-SIGINT": {
+        "pid": 256252,
+        "signals": [
+          "SIGINT"
+        ],
+        "trigger_ns": 76249117383461,
+        "shutdown_ms": 514.850722,
+        "daemon_exit": 0,
+        "reports": 3,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "programs_released": true,
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 67,
+        "programs": [
+          592,
+          593,
+          597,
+          599,
+          600,
+          601,
+          603,
+          604,
+          605,
+          607,
+          608,
+          609,
+          610
+        ],
+        "pending_depth_by_snapshot": [
+          12,
+          0,
+          0
+        ],
+        "queue_dropped": 0,
+        "io_received": 4,
+        "io_emitted": 4,
+        "memory_samples": [
+          2,
+          0,
+          0
+        ]
+      },
+      "full-SIGTERM": {
+        "pid": 256267,
+        "signals": [
+          "SIGTERM"
+        ],
+        "trigger_ns": 76250300787204,
+        "shutdown_ms": 716.123861,
+        "daemon_exit": 0,
+        "reports": 3,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "programs_released": true,
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 67,
+        "programs": [
+          616,
+          617,
+          621,
+          623,
+          624,
+          625,
+          627,
+          628,
+          629,
+          631,
+          632,
+          633,
+          634
+        ],
+        "pending_depth_by_snapshot": [
+          25,
+          0,
+          0
+        ],
+        "queue_dropped": 0,
+        "io_received": 0,
+        "io_emitted": 0,
+        "memory_samples": [
+          2,
+          0,
+          0
+        ]
+      },
+      "slow-SIGINT": {
+        "pid": 256280,
+        "signals": [
+          "SIGINT"
+        ],
+        "trigger_ns": 76251592670361,
+        "shutdown_ms": 314.935816,
+        "daemon_exit": 0,
+        "reports": 2,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "programs_released": true,
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 37,
+        "programs": [
+          640,
+          641,
+          645,
+          647,
+          648,
+          649
+        ],
+        "pending_depth_by_snapshot": [
+          29,
+          0
+        ],
+        "queue_dropped": 0
+      },
+      "slow-SIGTERM": {
+        "pid": 256287,
+        "signals": [
+          "SIGTERM"
+        ],
+        "trigger_ns": 76252479792996,
+        "shutdown_ms": 264.713001,
+        "daemon_exit": 0,
+        "reports": 2,
+        "final_reports": 1,
+        "forced_kill": false,
+        "resource_samples": 1,
+        "socket_removed": true,
+        "lock_released": true,
+        "remaining_threads": [],
+        "programs_released": true,
+        "passed": true,
+        "thread_count": 4,
+        "fd_count": 37,
+        "programs": [
+          655,
+          656,
+          660,
+          662,
+          663,
+          664
+        ],
+        "pending_depth_by_snapshot": [
+          38,
+          0
+        ],
+        "queue_dropped": 0
+      }
+    }
+  },
+  "systemd": {
+    "unit": "krca61-mrv92tu8.service",
+    "system": true,
+    "instances": [
+      {
+        "action": "restart",
+        "trigger_ns": 76260123148562,
+        "elapsed_ms": 311.951554,
+        "pid": 256340,
+        "started_ns": 76259568369212,
+        "threads": [
+          256340,
+          256341,
+          256342,
+          256343
+        ],
+        "fd_count": 37,
+        "programs": [
+          670,
+          671,
+          675,
+          677,
+          678,
+          679
+        ],
+        "reports": 2,
+        "final_reports": 1,
+        "daemon_exit": 0
+      },
+      {
+        "action": "stop",
+        "trigger_ns": 76261018666364,
+        "elapsed_ms": 286.748286,
+        "pid": 256351,
+        "started_ns": 76260454180912,
+        "threads": [
+          256351,
+          256366,
+          256367,
+          256368
+        ],
+        "fd_count": 37,
+        "programs": [
+          685,
+          686,
+          690,
+          692,
+          693,
+          694
+        ],
+        "reports": 2,
+        "final_reports": 1,
+        "daemon_exit": 0
+      }
+    ],
+    "journal": {
+      "deactivated_successfully": 2,
+      "timed_out": false,
+      "sigkill": false
+    }
+  },
+  "io": {
+    "run": "run-1797829081539223384",
+    "started_utc": "2026-12-21T04:58:01.539274+00:00",
+    "passed": true,
+    "signal": "SIGTERM",
+    "cleanup_complete": true,
+    "modules": [
+      "cpu",
+      "io",
+      "lock",
+      "memory",
+      "syscall"
+    ],
+    "device": "7:0",
+    "threshold_us": 100,
+    "min_samples": 10,
+    "socket_queries": 219,
+    "accepted_samples": 81347,
+    "accepted_bytes": 10652639232,
+    "final_io_status": {
+      "received": 81347,
+      "invalid": 0,
+      "late_events": 0,
+      "capacity_drops": 0,
+      "reads": 84,
+      "writes": 81263,
+      "bytes": 10652639232,
+      "probe": {
+        "pending": 0,
+        "issue": 81347,
+        "complete": 81347,
+        "partial": 0,
+        "requeue": 0,
+        "unmatched": 163,
+        "map_update_fail": 0,
+        "map_delete_fail": 0,
+        "ringbuf_drop": 0,
+        "bad_timestamp": 0,
+        "read_fail": 0,
+        "emitted": 81347,
+        "reissue": 0,
+        "requeued_completed": 0,
+        "completed_requeues": 0,
+        "max_requeues": 0,
+        "unexpected_reissue": 0,
+        "release_cleanup": 0
+      }
+    },
+    "completed_windows": 16,
+    "final_reports": 1,
+    "queue_dropped": 0,
+    "pending_events": {
+      "capacity": 65536,
+      "depth": 0,
+      "peak": 4403,
+      "capacity_drops": 0
+    },
+    "samples_by_snapshot": [
+      0,
+      0,
+      8137,
+      31873,
+      21564,
+      9972,
+      9801,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "bytes_by_snapshot": [
+      0,
+      0,
+      1061695488,
+      4177657856,
+      2826436608,
+      1307049984,
+      1279799296,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "recovery_by_snapshot": [
+      null,
+      null,
+      null,
+      null,
+      0,
+      0,
+      0,
+      1,
+      2,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  }
+}

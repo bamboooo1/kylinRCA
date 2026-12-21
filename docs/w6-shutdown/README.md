@@ -17,11 +17,11 @@ cmake --build build/shutdown-core -j4
 ctest --test-dir build/shutdown-core --output-on-failure
 ```
 
-只复跑 daemon 用例时可用以下命令。找到 Python 时 CMake 注册 `daemon_integration`，
+只复跑 daemon 与资源线程用例时可用以下命令。找到 Python 时 CMake 注册 `daemon_integration`，
 其中会调用 fixture 自检。缺少 Python 时仅注册 `daemon_pipeline`，无法覆盖真实进程和客户端用例。
 
 ```bash
-ctest --test-dir build/shutdown -R '^(daemon_integration|daemon_pipeline)$' --output-on-failure
+ctest --test-dir build/shutdown -R '^(daemon_integration|daemon_pipeline|resource_monitor)$' --output-on-failure
 python3 -B scripts/check_memory.py --build build/shutdown --sigint
 python3 -B scripts/check_memory.py --build build/shutdown
 ```
@@ -34,6 +34,10 @@ python3 -B scripts/check_memory.py --build build/shutdown
   最终报告写入失败时清理入口并返回 1。
 - 真实 Memory 单模块用例把采样和窗口都设为 60 秒，在首个期限前触发退出。
   另行执行的 `check_memory.py` 会实际采样，验证带负载告警、恢复和退出。
+- `resource_monitor` 暂停读取 stdout，等资源记录显示 8 个普通 tick 槽已满再发 SIGTERM。
+  读端仍暂停时要求 Socket 已删除、资源文件已关闭，进程仅剩主线程与 worker。
+  跨过下次资源采样期限后再发 SIGINT 并恢复读取，要求资源文件不再增长、报告连续且只结算一次。
+  另一次关闭读端，要求进程记录报告写入错误并返回 1。
 
 ## 完整构建的实采
 
@@ -44,16 +48,21 @@ python3 -B scripts/check_memory.py --build build/shutdown
 sudo python3 -B scripts/check_daemon.py --build build/shutdown --suite shutdown
 ```
 
-下表各执行 SIGINT、SIGTERM 一次，共 12 次正常停机。前 6 次也由非特权回归执行。
+下表各执行 SIGINT、SIGTERM 一次，共 14 次正常停机。前 8 次也由非特权回归执行。
 
 | 场景 | 何时停止 | 重点检查 |
 | --- | --- | --- |
 | `idle` | 仅 Memory，尚未开始采样 | worker 能回收，尾窗无补采。另测普通文件和活跃 Socket 冲突，失败实例返回 1，日志指出路径，原文件或服务保持可用 |
+| `resource` | 同 idle，开启资源监控并等首样写完 | 资源线程无需等满 60 秒即可退出，无额外采样 |
 | `partial` | 接入客户端后只收到 `sta` | 连接结束且没有响应正文 |
 | `repeat` | 半条命令期间发出首个信号，观察到 `Stopping` 后追加同种及另一种信号 | 只结算一次 |
 | `core` | Syscall 和 CPU 事件均增长，写入进程已进入报告 | 发信号时两个负载仍在运行，最终报告保留写入进程 |
 | `full` | 五模块开启，使用与 core 相同的受控负载 | 另核对最终 `io_health.received` 和 `probe.emitted` 相同 |
 | `slow` | 核心采集期间请求真实报告，窥看首字节后暂停读取 | 客户端随服务结束。真实报告可能放得进发送缓冲区，持续阻塞由 8 MiB 用例验证 |
+
+`resource`、`repeat`、`full`、`slow` 开启 60 秒资源监控。核对首样 PID 和启动时间、
+停机前 4 个线程、停机后资源文件仍为原来的一条记录。其余场景要求只有 3 个线程且无资源文件。
+所有场景要求最终 `queue_dropped`、跨窗暂存深度和容量丢弃数均为 0。
 
 以脚本打印的验收目录为准。根目录 `environment.json` 记录提交、工作区及内核，
 `results.json` 汇总结果。每轮配置、日志、标准输出和细项在 `shutdown/<场景>-<信号>/`。
@@ -64,7 +73,96 @@ sudo python3 -B scripts/check_daemon.py --build build/shutdown --suite shutdown
 程序 ID，停机后核对线程消失、程序释放、Socket 删除及路径锁可重新获得。锁文件保留复用。
 负载进程由本轮脚本回收。每次重启都检查 `status.data.pid` 与新子进程一致。
 
-## WSL 开发验收
+## 临时 systemd 服务
+
+使用独占目录和随机单元名，复用 [服务配置](../../packaging/kylinrcad.service) 的停止信号、
+超时时间和重启策略。两代实例共用 Socket 和追加输出路径，日志留在临时单元对应的默认 journal。
+脚本只操作自己创建的单元。普通用户使用用户服务和 Memory，系统级另启 Syscall、CPU 并核对 BPF 程序释放。
+
+```bash
+python3 -B scripts/check_shutdown_service.py --build build/shutdown
+sudo python3 -B scripts/check_shutdown_service.py --build build/shutdown
+```
+
+每轮首窗发布后核对 MainPID，依次执行 restart 和 stop。检查旧线程消失、新实例可查询、
+两轮均在 15 秒内结束、每轮各有一个资源样本和一份最终报告。查看输出目录的 `exits.log`
+核对 systemd 的 SERVICE_RESULT、EXIT_CODE、EXIT_STATUS，查看 `journal.log` 排查超时或强杀。
+restart 耗时含 systemctl 命令开销，不含新进程发布首窗的等待。
+
+## 合入 #71 后的 WSL 联调
+
+2026-12-20 至 21 日，WSL2 x86_64，基于合并提交 `9de5731` 的开发工作区。
+完整构建 `build/shutdown-71` 和 Core-only 构建 `build/shutdown-71-core` 的 CTest 均通过 31/31。
+非特权矩阵额外复跑 8/8，记录位于 `build/shutdown-71/matrix-mlzxj9qx/`。每次退出码 0，
+无强杀，末行是唯一最终报告，线程、Socket 和路径锁均已清理或释放。
+
+| 场景 | SIGINT（ms） | SIGTERM（ms） | 各轮资源样本数 |
+| --- | ---: | ---: | ---: |
+| 空闲 | 114.063 | 114.179 | 0 |
+| 资源线程长周期等待 | 114.244 | 114.209 | 1 |
+| 半条命令 | 113.709 | 114.112 | 0 |
+| 重复信号 | 114.931 | 115.240 | 1 |
+
+按 [GDB 复现步骤](../module_configuration.md#资源采样线程停机复现) 在 Debug 构建用 SIGTERM 分别验证。
+PID 254226 停在 `wait_until`，主线程通知前 `stopping_` 已为真。PID 43117 的资源线程停在
+读取进程 stat 的 `getline`，Socket 已清理，主线程停在 `std::thread::join`。恢复读取后完成当前样本。
+两次都在关闭资源文件前确认只剩主线程和 worker，均正常退出，资源文件各一条，最终报告各一份。
+调试记录位于 `build/shutdown-71/` 下的 `wait-8762t_br/` 和 `read-3dnd2kfu/`，断点耗时不计入性能验收。
+
+用户级 systemd 复跑时，PID 254705 的 restart 耗时 121.947 ms，PID 254734 的 stop 耗时 119.483 ms。
+两次均为 `success exited 0`，无超时强杀。每代各输出两份报告，只有末行是最终报告。
+本机记录位于 `/tmp/krca61-tl_e0rdw/`。
+
+另行保持管道读端打开且始终不读。8 个普通 tick 槽满时发 SIGTERM，约 12.108 秒后进程记录
+`Cannot write daemon reports` 并返回 1。此项属于输出故障，不计入正常停机通过数。
+
+### 2026-12-21 完整构建验收
+
+以下三项使用 `build/shutdown-71`。查看[联调记录](records/integration.json)可核对各轮信号、
+触发时刻、耗时、线程数、BPF 程序 ID、退出状态和 I/O 事件计数。保留合入前记录供对照。
+
+```bash
+sudo python3 -B scripts/check_daemon.py --build build/shutdown-71 --suite shutdown
+sudo python3 -B scripts/check_shutdown_service.py --build build/shutdown-71
+sudo python3 -B scripts/check_daemon.py --build build/shutdown-71 --suite io --repeat 1
+```
+
+**停机专项通过 14/14**。14 个进程均以 0 退出，无强杀、无残留线程和 Socket，路径锁均可重新取得。
+逐行复核 22 份报告，每个进程只有末行标记为最终报告。普通事件队列丢弃数和跨窗容量丢弃数均为 0，
+最终跨窗暂存深度均为 0。8 次开启资源监控的进程各写出一条记录。6 次带探针停机共释放 50 个不同的 BPF 程序。
+
+| 场景 | SIGINT（ms） | SIGTERM（ms） | 每轮报告数 | 每轮资源样本数 |
+| --- | ---: | ---: | ---: | ---: |
+| 空闲 | 114.212 | 114.173 | 1 | 0 |
+| 资源线程长周期等待 | 114.330 | 114.351 | 1 | 1 |
+| 半条命令 | 114.062 | 114.308 | 1 | 0 |
+| 重复信号 | 115.675 | 115.686 | 1 | 1 |
+| Syscall 和 CPU | 314.263 | 314.206 | 2 | 0 |
+| 五模块 | 514.851 | 716.124 | 3 | 1 |
+| 慢读 | 314.936 | 264.713 | 2 | 1 |
+
+两次五模块首窗分别暂存 12、25 条跨窗事件，下一窗均降至 0。Memory 首窗各有两个样本，后两窗无补采。
+最终 I/O 接收量分别为 4、0，与探针上报量一致。原始记录位于
+`/tmp/kylinrca-daemon-validation/run-1797829055684991303/`。
+
+**系统级临时服务** `krca61-mrv92tu8.service` 启用 Memory、CPU、Syscall 和资源监控。
+restart 耗时 311.952 ms，PID 从 256340 变为 256351，随后 stop 耗时 286.748 ms。
+每代均有 4 个线程、6 个 BPF 程序，退出码为 0，输出两份报告，其中一份为最终报告。
+脚本确认旧线程和程序均已释放。系统 journal 两次记录正常停止，未见超时或强杀。
+本机记录位于 `/tmp/krca61-mrv92tu8/`。安装版服务仍需在 #65 树莓派 ARM64 验收时复核。
+
+**五模块 I/O 共存**使用临时 loop 设备 `7:0`，在负载结束且告警恢复后发送 SIGTERM。
+219 次 Socket 查询，16 个整窗和一个约 716 ms 的尾窗，只有末行标记为最终报告。
+用 [I/O 校验函数](../../scripts/io_validation.py) 回放后，`issue`、`complete`、`emitted`、
+`received` 和逐窗样本之和均为 81,347，合计 10,652,639,232 字节。跨窗暂存峰值 4,403 条，
+最终深度、队列丢弃、跨窗容量丢弃、RingBuffer 丢弃和迟到事件均为 0。进程正常退出，loop 设备关联和镜像已清理。
+
+`unmatched=163` 表示完成通知找不到开始记录。[探针](../../bpf/io.bpf.c) 在下发阶段过滤设备，
+其他设备或挂载前已有的请求也可能产生这样的完成通知。现有记录无法逐条归因。
+已上报的 81,347 条事件全部计入窗口。原始记录位于
+`/tmp/kylinrca-daemon-validation/run-1797829081539223384/io-01/`。
+
+## 合入 #71 前的 WSL 开发验收
 
 2026-12-20，WSL2 x86_64，内核 `6.18.58.1-microsoft-standard-WSL2`，基于 `f29c170`
 的开发工作区。完整构建和 Core-only 的 CTest 均通过 28/28，分别包含 44 个 Python daemon 用例。
@@ -138,7 +236,3 @@ sudo python3 -B scripts/check_daemon.py --build build/shutdown --suite io --repe
 [I/O 复核记录](records/io.json) 提取了逐窗 I/O 数据、采样数、最终健康对象及校验所需的 fio 字段。
 使用 [现有校验函数](../../scripts/io_validation.py) 分别回放原始报告和归档数据，结果一致。
 本机原始记录位于 `/tmp/kylinrca-daemon-validation/run-1797754671276102217/io-01/`。
-
-## 后续联调
-
-资源线程等待与读取中停机待 #64 接入，安装版 systemd 和 ARM64 验收随 #65 记录。

@@ -107,7 +107,8 @@ Core-only 启用 Syscall 和 CPU 时，请在公共配置显式设置 `enable_lo
 
 - `ctest --test-dir build --output-on-failure` 检查分析、样本、配置与 Socket。正式采集需要适用的内核能力和权限。
 - 对已运行的服务执行 1000 次查询，使用 `scripts/check_ipc.py`。见 [IPC 实采结果与 Ubuntu 复测步骤](docs/w6-ipc/README.md)。
-- 完整构建可用 `sudo python3 -B scripts/check_daemon.py --build build --suite shutdown` 验证双信号停机、清理和重启。见 [停机专项](docs/w6-shutdown/README.md)。
+- 完整构建可用 `sudo python3 -B scripts/check_daemon.py --build build --suite shutdown` 验证双信号停机、清理和重启。
+  在启用 systemd 的环境可用 `python3 -B scripts/check_shutdown_service.py --build build` 验证临时用户服务的重启与停止。见 [停机专项](docs/w6-shutdown/README.md)。
 - `python3 -B scripts/check_memory.py --build build` 用有上限的真实 Memory 负载验证采样、告警、恢复及清理。
 - `sudo python3 -B scripts/check_daemon.py --build build --suite all` 运行综合功能回归。除 BPF、BTF 和临时 loop 权限外，
   需要 `stress-ng`、`fio`、`losetup`、`bpftool`。
