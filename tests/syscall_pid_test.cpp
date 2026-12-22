@@ -1,4 +1,6 @@
 #include "bpf_probe.h"
+#include "bpf_abi/syscall.h"
+#include <bpf/bpf.h>
 #include "tracer_bpf_config.h"
 #include "syscall/collector.h"
 
@@ -161,6 +163,30 @@ bool validate(RingBufferConsumer& consumer, EventQueue& queue, Capture& capture)
     return passed;
 }
 
+// 两阶段实采结束并解除挂载后检查冻结在当前状态的起点表。只匹配本轮已退出的
+// 工作线程和子进程，其他进程可能仍有阻塞中的调用。读表出错或找到残留均判失败。
+bool check_exit_cleanup(bpf_object* object, uint32_t worker_tid, uint32_t child_pid)
+{
+    const int fd = bpf_object__find_map_fd_by_name(object, "start_map");
+    if (fd < 0)
+        return false;
+    __u64 key;
+    const __u64* previous = nullptr;
+    while (bpf_map_get_next_key(fd, previous, &key) == 0) {
+        syscall_start start{};
+        if (bpf_map_lookup_elem(fd, &key, &start) != 0)
+            return false;
+        if ((start.pid == static_cast<uint32_t>(getpid()) && start.tid == worker_tid) ||
+            start.pid == child_pid) {
+            std::cerr << "[SYSCALL PID] stale start pid=" << start.pid << " tid=" << start.tid
+                      << " syscall_id=" << start.syscall_id << '\n';
+            return false;
+        }
+        previous = &key;
+    }
+    return errno == ENOENT;
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 2 || (argc == 2 && std::strcmp(argv[1], "--help") == 0)) {
@@ -181,6 +207,7 @@ int main(int argc, char** argv)
 
     // 第一阶段允许采集自身，核对工作线程的 PID 和 TID。
     record_thread_calls(capture, true);
+    const auto worker_tid = capture.calls.front().tid;
     if (!validate(consumer, queue, capture))
         return 1;
     std::cout << "[SYSCALL PID] identity=PASS matched_calls=6\n";
@@ -193,5 +220,11 @@ int main(int argc, char** argv)
     if (!record_child_calls(capture) || !validate(consumer, queue, capture))
         return 1;
     std::cout << "[SYSCALL PID] self_filter=PASS excluded_calls=6 child_calls=2\n";
+
+    // 第一阶段的线程执行 exit，第二阶段的子进程执行 exit_group，两者都已由主线程回收。
+    probe.detach();
+    if (!check_exit_cleanup(probe.object(), worker_tid, capture.calls.back().pid))
+        return 1;
+    std::cout << "[SYSCALL PID] exit_cleanup=PASS\n";
     return 0;
 }

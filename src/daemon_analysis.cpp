@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <chrono>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -61,6 +64,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
     AnalysisProgress progress;
     progress.started_ns = started_ns;
     progress.cpu_interval_ms = settings.cpu_interval_ms ? settings.cpu_interval_ms : settings.common.window_ms;
+    bool reclaim_after_publish = false;
     auto next_syscall_cleanup = std::chrono::steady_clock::now() + 60s;
 
     // 只有越过当前边界的事件才暂存。不同探针可以乱序送达，不能凭单条事件提前封窗。
@@ -221,7 +225,8 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             progress.queue_dropped = tick.queue_dropped;
             const auto now = std::chrono::steady_clock::now();
             if (common.enable_syscall && now >= next_syscall_cleanup) {
-                syscall_totals.cleanup_exited_processes(60s);
+                if (syscall_totals.cleanup_exited_processes(60s) != 0)
+                    reclaim_after_publish = true;
                 next_syscall_cleanup = now + 60s;
             }
             // 停机时探针已卸载且缓冲区已排空。若最后一次完成与截止点同刻，
@@ -244,6 +249,14 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
                     progress.pending.depth -= bucket.mapped().size();
                     for (const auto& event : bucket.mapped()) consume(event);
                 }
+            }
+            // 清理 PID 的 tick 可能尚未封窗。等新快照替换旧报告后，再归还堆中的整页空闲内存。
+            // 每次清理最多尝试一次，跳过停机尾窗，避免延长退出时间。
+            if (reclaim_after_publish && count && !tick.final) {
+#if defined(__GLIBC__)
+                malloc_trim(0);
+#endif
+                reclaim_after_publish = false;
             }
             sample(tick, tick.timestamp_ns);
             if (tick.final && !progress.final)

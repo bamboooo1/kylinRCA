@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def sample(unit, directory, window, interval, resource):
-    """写入三项独立周期并重启测试服务，读取真实 Socket，按公共窗口数和不同样本时间核实两条业务时钟。"""
+    """由日志专项按给定周期重启临时服务，返回前四个整窗的采样证据。漏窗、少采或周期偏离均失败。"""
     sock = directory / "daemon.sock"
     (directory / "memory.conf").write_text(f"sample_interval_ms={interval}\n")
     (directory / "daemon.conf").write_text(
@@ -30,17 +30,25 @@ def sample(unit, directory, window, interval, resource):
     frames = []
     while time.monotonic() < deadline:
         status = query(sock, "status")["data"]
-        sample_data = status["memory"]["sample"]
-        frames.append((status["completed_windows"], sample_data["end_ns"] if sample_data else 0))
-        if status["completed_windows"] >= 4:
-            break
+        if status["completed_windows"] > len(frames):
+            # 统一快照只在封窗后发布。测试周期均整除，用实际样本数和时间跨度核实每窗采样周期。
+            report = query(sock, "report")["data"]
+            require(report["completed_windows"] == len(frames) + 1 and report["window_complete"],
+                    "未连续读到前四个完整窗口")
+            sample = report["memory"]
+            require(sample and sample["sample_count"] == window // interval, "Memory 窗内样本数异常")
+            # 首样没有前一读数，首窗的 N 个样本只覆盖 N-1 个采样间隔。
+            gaps = sample["sample_count"] - int(not frames)
+            period = (sample["sample_end_ns"] - sample["sample_start_ns"]) / gaps / 1e6
+            require(interval * .9 <= period <= interval * 1.25, "Memory 周期异常")
+            frames.append(dict(window=report["completed_windows"], samples=sample["sample_count"],
+                               start_ns=sample["sample_start_ns"], end_ns=sample["sample_end_ns"], period_ms=period))
+            if len(frames) == 4:
+                break
         time.sleep(.04)
-    times = sorted({end for _, end in frames if end})
-    require(len(times) >= 4 and status["completed_windows"] == 4, "缺少样本或公共窗口")
-    require(any(a == b and t != u for (a, t), (b, u) in zip(frames, frames[1:])), "未看到独立 Memory 更新")
-    period = statistics.median((b - a) / 1e6 for a, b in zip(times, times[1:]))
+    require(len(frames) == 4 and status["completed_windows"] == 4, "缺少样本或公共窗口")
+    period = statistics.median(frame["period_ms"] for frame in frames)
     elapsed = (status["updated_ns"] - status["started_ns"]) / 1e6
-    require(interval * .9 <= period <= interval * 1.25, "Memory 周期异常")
     require(status["window_ms"] == window and 3.9 * window <= elapsed <= 4.7 * window, "公共周期异常")
     return dict(pid=status["pid"], window_ms=window, four_windows_ms=elapsed, sample_interval_ms=interval,
                 median_ms=period, resource_interval_ms=resource, observations=frames)

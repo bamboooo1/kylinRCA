@@ -82,6 +82,11 @@ daemon 为普通事件设置独立容量，满时丢弃新事件；已接收的�
 资源线程在队列锁内复制深度、峰值、累计计数和时间，锁外按实际间隔计算吞吐量。
 快照在交换指针时另记发布时间，原有业务计数仍按窗口结束时间做差。
 
+worker 每 60 秒检查一次 Syscall 累计表，只清理已退出且至少 60 秒未出现的 PID。
+若清理了记录，等下一次普通封窗发布较小的快照后，glibc 构建调用一次 `malloc_trim(0)`，
+让分配器尝试归还空闲整页。仍被查询线程引用的快照保持有效，RSS 不保证立即回到基线。
+其他 libc 沿用默认回收机制。停机尾窗跳过这一步。
+
 ### 事件和样本怎样归窗
 
 - Syscall、Lock、I/O 按完成时间进入左闭右开区间 `[start_ns, end_ns)`。Syscall 的事件头记录
@@ -209,6 +214,9 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
 
 - **数据与指标。** `bpf/syscall.bpf.c` 以同一线程配对进入、退出，发出 PID/TID、调用编号、返回值和总耗时。
   `configure_syscall_namespace()` 配置采集进程可见的 PID 命名空间，公共探针配置负责自过滤。
+  `start_map` 用内核 `pid_tgid` 保存当前调用的起点。正常返回时由 `sys_exit` 清理。对于
+  `exit`、`exit_group` 等不会正常返回的调用，由 `sched_process_exit` 清理当前线程的记录，
+  不合成完成事件。该表与用户态按时间淘汰已退出 PID 的累计统计相互独立。
   `SyscallAnalyzer` 按 PID 和调用编号同时维护运行期累计和当前窗统计。负返回值计为失败；
   失败率为失败次数除以该对象本窗样本数。
 - **告警与恢复。** 达到样本数和失败率阈值后，选择失败次数最多的对象，次数相同按 PID 和调用编号选取。
@@ -225,6 +233,9 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
   两种格式、窗口边界、同时查询和退出清理。
 - `kylinrca_probe_capture` 是原始事件专项工具，复用探针与接收设施。Lock 专项可将同一次原始事件和 tick
   交给正式 worker 回放校验。Syscall PID 专项独立控制两次自过滤状态。
+- `scripts/check_stability.py` 从 systemd 启动已安装且原本停止的服务，持续核对 MainPID、启动时间和重启计数。
+  它用安装版 CLI 匹配负载，按本轮身份筛选资源记录，停机后检查最终报告和探针释放。验收口径见
+  [Ubuntu 稳定性验收](docs/w6-stability/README.md)。
 - `check_daemon.py` 驱动统一实采和分场景验收。CPU 压力用正式 status 检查负载及首个停载窗口的健康，
   原始专项可另行读取逐项探针计数。重复次数与现行命令见 [验收说明](docs/daemon_socket.md#提交前完整验证)。
   目标机部署见 [树莓派部署](docs/pi_capability.md#当前部署与验收)。

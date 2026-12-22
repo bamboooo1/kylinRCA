@@ -28,11 +28,17 @@ sudo ./build/kylinrca_syscall_pid_test
 
 测试使用与 daemon 相同的 `syscall.bpf.o` 和命名空间配置函数，需要 BPF 加载权限。第一阶段临时允许采集自身，由工作线程各调用三次 `getpid` 和 `gettid`，依据返回值及调用时间范围找到对应事件，核对事件 PID、TID。第二阶段排除自身，确认六次工作线程调用均不出现，同时另一个进程的两次调用仍能正常采到。
 
+两阶段都结束后，测试先解除探针挂载，保留 Map 的文件描述符，再遍历 `start_map`。
+检查第一阶段已退出的线程、第二阶段已回收的子进程均没有遗留起点。
+通过表值中的可见 PID/TID 匹配，避免把内部内核编号当成容器内编号。
+其他进程可能仍处于阻塞调用中，因此不要求全表为空。表读取失败同样判为失败。
+
 成功时打印：
 
 ```text
 [SYSCALL PID] identity=PASS matched_calls=6
 [SYSCALL PID] self_filter=PASS excluded_calls=6 child_calls=2
+[SYSCALL PID] exit_cleanup=PASS
 ```
 
 任何编号不符、预期事件缺失、自过滤失败或子进程未被采集，都会以非零状态退出。不要继续使用旧的 `/tmp/kylinrca-syscall-idcheck` 二进制：它没有配置新增的命名空间 Map。
@@ -77,3 +83,26 @@ sudo ./build/kylinrca_client --socket /tmp/kylinrca-syscall.XXXXXX/daemon.sock r
 该 PID 的 `read`、`write` 次数应各不少于 100，且二者 `error_count` 为零。
 查询完成后结束负载，在终端一按 Ctrl+C，确认 daemon 退出并清理 Socket。
 自动核心实采由 `scripts/check_daemon.py --suite pi-core` 负责，同时调用 PID 专项测试。
+
+
+## #65 短生命周期进程回归
+
+2026-12-21，Ubuntu 26.04 x86_64，WSL2 6.18.33.2。基线 0b3fbec，修复在同一提交上增加
+`sched_process_exit` 处理。线上配对键和 16384 条容量不变，普通调用仍在 sys_exit 释放起点。
+测试用同一个新版 PID 专项分别加载两个对象，旧版通过身份及自过滤检查，但退出检查报告
+`stale start pid=170972 tid=170972 syscall_id=231`。修复版三项全部通过。
+
+独立启动只启用 Syscall 的 daemon，窗口 500 ms。每个子进程 fork 后立即 _exit(0)，父进程逐个 waitpid。
+从该 daemon 的 fdinfo 找到 start_map，按表值中的可见 PID 匹配已回收的子进程。
+每轮前后分别启动新的 Python 写入进程，向 /dev/null 写入 2 秒，约 1.4 秒时读取 report。
+
+| 已回收子进程数 | 旧版总占用 / 本轮残留 | 修复版总占用 / 本轮残留 |
+|---:|---:|---:|
+| 128 | 139 / 128 | 2 / 0 |
+| 8320 | 8336 / 8320 | 4 / 0 |
+| 17024 | 16384 / 16368 | 8 / 0 |
+
+旧版满表时有 16381 条 exit_group，后续新进程缺少 write 统计。修复版后续新进程在观测时已记录
+807 次 write。其他在途调用和读取 Map 本身也会影响总占用，应关注退出进程的残留数。
+首次长稳失败时没有保留当时的内核 Map，以上是受控复现证据。原始记录在本机
+`build/w65-0b3fbec/syscall-fix/` 下的 before.log、after.log、old-pid.log 和 new-pid.log。
