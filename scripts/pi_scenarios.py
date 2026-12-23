@@ -205,8 +205,11 @@ def run_bpf_case(args, output, modules, result, *, legacy=False):
             daemon = start_daemon(args.build, output, options=options,
                                   on_start=lambda child: result.update(daemon_pid=child.pid))
         except RuntimeError as error:
-            if "Kernel BTF unavailable or unsupported block raw tracepoint signature" in str(error):
-                raise ScenarioSkipped("内核缺少 I/O 所需的块跟踪点 BTF 签名；请换支持的内核重跑") from error
+            # 只跳过已确认缺失的能力。权限、解析及未知加载失败仍作为验收失败记录。
+            if "No runtime kernel BTF for CO-RE stage=btf" in str(error):
+                raise ScenarioSkipped("运行内核缺少 CO-RE 所需的 BTF") from error
+            if "Missing or incompatible signature:" in str(error):
+                raise ScenarioSkipped(f"运行内核签名无法确认：{error}") from error
             if "Probe omitted by core-only build" in str(error):
                 raise ScenarioSkipped("核心构建未提供该探针；请用完整构建重跑") from error
             raise

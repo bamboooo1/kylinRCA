@@ -1,68 +1,10 @@
 #include "io/collector.h"
 #include "bpf_counter.h"
 #include <bpf/bpf.h>
-#include <bpf/btf.h>
 #include <bpf/libbpf.h>
-#include <linux/btf.h>
 #include <cerrno>
 #include <vector>
 
-// 兼容性检查的辅助函数：解析给定 BTF 类型，确认它是指向内核 request 结构的指针。
-// 找不到类型或解析到其他类型时返回 false，避免把跟踪点参数误当成块请求。
-static bool request_pointer(const btf *types, unsigned id)
-{
-    int resolved = btf__resolve_type(types, id);
-    if (resolved < 0) return false;
-    auto *t = btf__type_by_id(types, resolved);
-    if (!t || btf_kind(t) != BTF_KIND_PTR) return false;
-    resolved = btf__resolve_type(types, t->type);
-    if (resolved < 0) return false;
-    t = btf__type_by_id(types, resolved);
-    return t && btf_kind(t) == BTF_KIND_STRUCT &&
-           std::string(btf__name_by_offset(types, t->name_off)) == "request";
-}
-
-// 检查一个跟踪点的函数原型：核对实际参数数量、请求指针，以及完成通知的状态和字节数类型。
-// count 是探针预期的实际参数数量；任何必要类型不匹配都返回 false。
-static bool check_prototype(const btf *types, const char *name, unsigned count)
-{
-    int id = btf__find_by_name_kind(types, name, BTF_KIND_TYPEDEF);
-    if (id < 0) return false;
-    int resolved = btf__resolve_type(types, id);
-    if (resolved < 0) return false;
-    auto *t = btf__type_by_id(types, resolved);
-    if (!t || btf_kind(t) != BTF_KIND_PTR) return false;
-    t = btf__type_by_id(types, t->type);
-    // BTF 描述的跟踪处理函数比实际跟踪点多一个前置上下文参数，因此检查时多计一个参数。
-    if (!t || btf_kind(t) != BTF_KIND_FUNC_PROTO || btf_vlen(t) != count + 1)
-        return false;
-    const auto *p = btf_params(t);
-    if (!request_pointer(types, p[1].type)) return false;
-    if (count == 3) {
-        int status_id = btf__resolve_type(types, p[2].type);
-        int bytes_id = btf__resolve_type(types, p[3].type);
-        auto *s = status_id > 0 ? btf__type_by_id(types, status_id) : nullptr;
-        auto *b = bytes_id > 0 ? btf__type_by_id(types, bytes_id) : nullptr;
-        if (!s || !b || btf_kind(s) != BTF_KIND_INT ||
-            btf_kind(b) != BTF_KIND_INT || s->size != 1 || b->size != 4)
-            return false;
-    }
-    return true;
-}
-
-
-// daemon 加载 I/O 前调用：读取当前内核 BTF，依次检查请求下发、完成和重排三个跟踪点。
-// 释放临时 BTF 对象后返回检查结果；不会加载或挂载 I/O 程序。
-bool io_probe_compatible()
-{
-    btf* types = btf__load_vmlinux_btf();
-    if (!types || libbpf_get_error(types)) return false;
-    const bool compatible = check_prototype(types, "btf_trace_block_rq_issue", 1) &&
-        check_prototype(types, "btf_trace_block_rq_complete", 3) &&
-        check_prototype(types, "btf_trace_block_rq_requeue", 1);
-    btf__free(types);
-    return compatible;
-}
 // 将配置管理器已经校验的设备条件写入 io_config，供内核在记录请求时过滤设备。
 // device 为空时关闭过滤；写入发生在程序加载完成之后、开始挂载之前。
 bool configure_io_probe(bpf_object* object, const std::string& device)

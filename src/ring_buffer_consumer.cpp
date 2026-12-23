@@ -3,18 +3,20 @@
 #include <cerrno>
 #include <poll.h>
 
-/*把某个 BPF 探针的 events 缓冲区登记到 RingBufferConsumer，
-以后主线程就能通过它读取这个探针发来的事件。*/
-bool RingBufferConsumer::add(bpf_object* object)
+// 探针启动时登记 events 表，首个对象创建接收器，后续对象复用。返回负错误码供启动方定位失败。
+int RingBufferConsumer::add(bpf_object* object)
 {
     const int fd = bpf_object__find_map_fd_by_name(object, "events");
     if (fd < 0)
-        return false;
+        return fd;
 
-    if (ring_) //如果已经有接收器，就把这个缓冲区加进去。
-        return ring_buffer__add(ring_.get(), fd, handle_event, this) == 0;
-    ring_.reset(ring_buffer__new(fd, handle_event, this, nullptr));
-    return bool(ring_);
+    if (ring_)
+        return ring_buffer__add(ring_.get(), fd, handle_event, this);
+    auto* ring = ring_buffer__new(fd, handle_event, this, nullptr);
+    if (const int error = libbpf_get_error(ring))
+        return error;
+    ring_.reset(ring);
+    return 0;
 }
 
 // 主线程等待并收取内核事件。没有探针时仅等待定时采样或信号，避免对空 ring 调用 libbpf。

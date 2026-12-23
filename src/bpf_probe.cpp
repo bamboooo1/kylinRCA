@@ -2,6 +2,7 @@
 #include "tracer_bpf_config.h"
 
 #include <bpf/bpf.h>
+#include <cerrno>
 #include <string>
 #include <string_view>
 
@@ -10,50 +11,63 @@
 bool BpfProbe::start(const char* name, const char* path, const std::function<bool(bpf_object*)>& configure,
                      RingBufferConsumer& consumer, kylinrca::Logger& runtime_log, MapCapacity capacity)
 {
-    const auto fail = [&](const std::string& message) {
-        runtime_log.log(kylinrca::LogLevel::Error, name, message + ": " + path);
+    using Status = CapabilityStatus;
+    const auto fail = [&](Status status, const char* stage, int error, const std::string& message) {
+        // 校验器拒绝也可能返回 EACCES，加载阶段保留原始失败，避免据此推断内核能力。
+        if (error == -EPERM || (error == -EACCES && status != Status::LoadFailed))
+            status = Status::PermissionDenied;
+        result_ = {status, stage, error, message + ": " + path};
+        runtime_log.log(kylinrca::LogLevel::Error, name, result_.reason + " stage=" + stage +
+                        " error=" + std::to_string(error));
         return false;
     };
     auto* opened = bpf_object__open_file(path, nullptr);
-    if (!opened || libbpf_get_error(opened))
-        return fail("Cannot open BPF object");
+    if (const int error = libbpf_get_error(opened))
+        return fail(Status::ObjectError, "open", error, "Cannot open BPF object");
     object_.reset(opened);
     bpf_map* map = nullptr;
     std::string request;
     if (capacity.name) {
         request = std::string(capacity.name) + " requested=" + std::to_string(capacity.entries);
         map = bpf_object__find_map_by_name(object(), capacity.name);
-        if (!map || bpf_map__set_max_entries(map, capacity.entries) != 0)
-            return fail("Cannot set " + request);
+        if (!map)
+            return fail(Status::ObjectError, "map_lookup", -ENOENT, "Cannot find " + request);
+        if (const int error = bpf_map__set_max_entries(map, capacity.entries))
+            return fail(Status::Unknown, "map_resize", error, "Cannot set " + request);
     }
-    if (bpf_object__load(object()) != 0)
-        return fail(request.empty() ? "Cannot load BPF object" : "Cannot load BPF object " + request);
+    if (const int error = bpf_object__load(object()))
+        return fail(Status::LoadFailed, "load", error,
+                    request.empty() ? "Cannot load BPF object" : "Cannot load BPF object " + request);
     if (map) {
         // libbpf 对象仍保存请求值，必须通过加载后的 FD 获取内核实际创建的条目数。
         bpf_map_info info{};
         __u32 size = sizeof(info);
-        if (bpf_obj_get_info_by_fd(bpf_map__fd(map), &info, &size) != 0)
-            return fail("Cannot query " + request);
+        if (const int error = bpf_obj_get_info_by_fd(bpf_map__fd(map), &info, &size))
+            return fail(Status::Unknown, "map_info", error, "Cannot query " + request);
         const auto result = request + " actual=" + std::to_string(info.max_entries);
         if (info.max_entries != capacity.entries)
-            return fail("Capacity mismatch " + result);
+            return fail(Status::Unknown, "map_info", 0, "Capacity mismatch " + result);
         runtime_log.log(kylinrca::LogLevel::Info, name, result);
     }
     // Syscall、CPU、Lock 使用通用采集进程配置；I/O 只有自己的设备配置表，不能写不存在的通用表。
+    errno = 0;
     if ((std::string_view(name) != "io" && !configure_tracer_pid(object())) ||
         !configure(object()))
-        return fail("Cannot configure BPF maps");
-    if (!consumer.add(object()))
-        return fail("Cannot add BPF ring buffer");
+        return fail(Status::Unknown, "configure", -errno, "Cannot configure BPF maps");
+    if (const int error = consumer.add(object()))
+        return fail(Status::Unknown, "ring_buffer", error, "Cannot add BPF ring buffer");
 
     // 反向遍历本项目的程序定义，让 Syscall、Lock 的结束处理先于开始处理挂载。
     for (auto* program = bpf_object__prev_program(object(), nullptr);
          program; program = bpf_object__prev_program(object(), program)) {
         auto* attached = bpf_program__attach(program);
-        if (!attached || libbpf_get_error(attached))
-            return fail("Cannot attach BPF program");
+        if (const int error = libbpf_get_error(attached))
+            return fail(Status::AttachFailed, "attach", error,
+                        std::string("Cannot attach BPF program ") + bpf_program__name(program) +
+                        " section=" + bpf_program__section_name(program));
         links_.emplace_back(attached, bpf_link__destroy);
     }
+    result_ = {Status::Attached, "attach", 0, {}};
     runtime_log.log(kylinrca::LogLevel::Info, name, "BPF probe attached");
     return true;
 }

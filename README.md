@@ -17,6 +17,7 @@ ctest --test-dir build --output-on-failure
 
 `scripts/gen_vmlinux.sh` 从本机可读的 `/sys/kernel/btf/vmlinux` 生成 `bpf/include/vmlinux.h`。
 生成文件和构建产物由 Git 忽略。
+运行前可按[内核能力矩阵与验证步骤](docs/pi_capability.md#内核能力矩阵与验证步骤)核对模块依赖、失败阶段和清理结果。
 
 完整构建默认生成 Syscall、CPU、Lock、I/O 探针，Memory 在用户态采集。下面的选项只默认生成
 Syscall 和 CPU 探针，仍支持 Memory 及非特权回归。树莓派使用目标机内核 BTF 原生构建。 [树莓派部署](docs/pi_capability.md#当前部署与验收)

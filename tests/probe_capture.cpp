@@ -223,12 +223,14 @@ int main(int argc, char** argv)
         std::cerr << error.what() << '\n';
         return 2;
     }
-    if (options.object.empty()) {
-        std::cerr << "Probe omitted by this build\n";
+    const auto build = check_probe_build(options.object);
+    if (build.status == CapabilityStatus::NotBuilt) {
+        std::cerr << build.reason << '\n';
         return 1;
     }
-    if (options.module == "io" && !io_probe_compatible()) {
-        std::cerr << "Kernel BTF unavailable or incompatible with I/O tracepoints\n";
+    const auto result = KernelCapabilities{}.check(options.module);
+    if (result.status != CapabilityStatus::Prechecked) {
+        std::cerr << result.reason << " error=" << result.error << '\n';
         return 1;
     }
 
