@@ -5,31 +5,11 @@
 #include "event.h"
 #include "bpf_common.h"
 
-struct syscall_start {
-	__u64 timestamp_ns;
-	__s64 syscall_id;
-	__u32 pid;
-	__u32 tid;
-};
+#include "bpf_abi/syscall.h"
 
-/*
- * Syscall 临时状态：
- *
- * key   = pid_tgid
- * value = syscall enter 时的信息
- */
-KYLINRCA_DECLARE_HASH_MAP(
-    start_map,
-    __u64,
-    struct syscall_start,
-    16384
-); // 创建了一个名叫 start_map 的全局 Map 定义，所以后面的函数可以直接使用
-
-KYLINRCA_DECLARE_RINGBUF(
-    events,
-    256 * 1024
-);// 环形缓冲区，把完整事件传给用户态
-
+// 每个正在执行系统调用的线程只占一个起点。正常返回和线程退出分别负责回收。
+KYLINRCA_DECLARE_HASH_MAP(start_map, __u64, struct syscall_start, 16384);
+KYLINRCA_DECLARE_RINGBUF(events, 256 * 1024);
 
 /*
  * config_map[0] = tracer PID
@@ -65,7 +45,8 @@ static __always_inline __u32 visible_id(struct task_struct *task, __u64 inode)
     return 0;
 }
 
-SEC("tracepoint/raw_syscalls/sys_enter") //挂载到sys_enter，Linux内核调用
+// 系统调用进入时记录起点。过滤不可见线程和采集器自身，供返回时计算耗时。
+SEC("tracepoint/raw_syscalls/sys_enter")
 int handle_sys_enter(struct trace_event_raw_sys_enter *ctx)
 {
     __u64 pid_tgid;
@@ -98,6 +79,7 @@ int handle_sys_enter(struct trace_event_raw_sys_enter *ctx)
     return 0;
 }
 
+// 系统调用返回时按内核线程身份配对。缺少起点时不上报，缓冲区已满也要释放起点。
 SEC("tracepoint/raw_syscalls/sys_exit")
 int handle_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
@@ -131,9 +113,9 @@ int handle_sys_exit(struct trace_event_raw_sys_exit *ctx)
     event->header.tid = start->tid;
 
     event->syscall_id = start->syscall_id;
-    event->ret = ctx->ret; //当前 syscall 最终返回值，做异常定位
+    event->ret = ctx->ret;
 
-    event->duration_ns = end_ns - start->timestamp_ns; //syscall 内核执行路径的elapsed time
+    event->duration_ns = end_ns - start->timestamp_ns;
 	bpf_ringbuf_submit(event, 0); 
 
 	bpf_map_delete_elem(&start_map, &pid_tgid);
@@ -141,6 +123,15 @@ int handle_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	return 0;
 }
 
-
+// exit、exit_group 等调用不会正常返回。内核在线程退出时触发这里，
+// 用与 sys_enter 相同的键移除未配对起点。没有记录时无需处理，也不生成虚假的完成事件。
+SEC("tracepoint/sched/sched_process_exit")
+int handle_syscall_thread_exit(void *ctx)
+{
+    (void)ctx;
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    bpf_map_delete_elem(&start_map, &pid_tgid);
+    return 0;
+}
 
 char LICENSE[] SEC("license") = "GPL";
