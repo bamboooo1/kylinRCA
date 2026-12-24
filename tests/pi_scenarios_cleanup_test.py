@@ -77,6 +77,19 @@ def verify_cleanup(build, output, interrupt):
     assert not Path(f"/proc/{case['daemon_pid']}").exists()
 
 
+def verify_probe_error(build, name, message, expected):
+    """用启动失败的替身检查场景分类。已确认的能力缺失可跳过，权限或解析失败必须报错。"""
+    daemon = build / "kylinrcad"
+    daemon.write_text(f"#!/usr/bin/env python3\nimport sys\nsys.exit({message!r})\n")
+    output = build / name
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "scripts")}
+    result = subprocess.run([sys.executable, "-c", RUNNER, str(build), str(output), "5"],
+                            env=env, timeout=8)
+    case = json.loads((output / "summary.json").read_text())
+    assert result.returncode == 1 and case["outcome"] == expected
+    assert case["socket_removed"] and case["processes_reaped"]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         build = Path(directory)
@@ -85,3 +98,7 @@ if __name__ == "__main__":
         daemon.chmod(0o755)
         verify_cleanup(build, build / "timeout", interrupt=False)
         verify_cleanup(build, build / "interrupt", interrupt=True)
+        verify_probe_error(build, "btf", "No runtime kernel BTF for CO-RE stage=btf error=-3", "skipped")
+        verify_probe_error(build, "signature", "Missing or incompatible signature: btf_trace_sched_switch", "skipped")
+        verify_probe_error(build, "permission", "Cannot load BPF object: cpu.bpf.o stage=load error=-1", "failed")
+        verify_probe_error(build, "parse", "Cannot read kernel BTF stage=btf error=-22", "failed")

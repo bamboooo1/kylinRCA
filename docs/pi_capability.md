@@ -30,6 +30,104 @@ Core-only 默认构建 Syscall、CPU 探针，并保留 Memory 用户态模块�
 x86_64 上运行 `pi-core` 可验证核心构建的入口与协议。ARM64 结论须来自 Pi 上的原生构建与实采。
 完整构建和查询说明见 [README](../README.md)。
 
+## 内核能力矩阵与验证步骤
+
+### W7-05 的接口约定
+
+`include/kernel_capability.h` 定义单模块结果 `ModuleCapability{status, stage, error, reason}`。调用方按模块名保存结果。
+`src/kylinrcad.cpp` 继续严格启动，未在此任务引入自动降级。W7-03 可按以下顺序接入。
+
+1. 只对请求启用的 BPF 模块调用 `check_probe_build(构建路径)`。空路径得到 `NotBuilt`。非空路径的文件若在安装后丢失，由打开阶段报错。
+2. 在一个局部作用域共享 `KernelCapabilities kernel`，调用 `kernel.check("cpu")` 等。Memory 直接调用 `kernel.check("memory")`，不依赖 BTF。销毁时释放 BTF，预检不创建 Map、程序或连接。
+3. `Prechecked` 只覆盖当前检查。用现有 `BpfProbe::start()` 加载真实对象并读取 `result()`。只有所有程序挂载成功才返回 `Attached`。失败时沿用退出路径，先销毁共享接收器再释放探针。不要在已登记 RingBuffer 后直接跳过失败的探针并继续运行。
+4. 只有 `NotBuilt` 和确定缺少必要能力的 `Unsupported` 可以交给显式策略考虑降级。用户关闭、未检查、预检成功和实际运行应分别记录。权限、配置、文件和未知错误均应报错。Memory 单项不可读只告警，采样器保留其他可读字段。
+
+| W7-03 输入示例 | status | stage | error | 依据 |
+|---|---|---|---:|---|
+| Core-only 请求 Lock 或 I/O | NotBuilt | build | 0 | 构建路径为空 |
+| 标准 BTF 缺失且 libbpf 未发现内核类型 | Unsupported | btf | -ESRCH | 受控输入，需按实际返回码记录 |
+| I/O 下发参数数量不符 | Unsupported | tracepoint | 0 | reason 包含 btf_trace_block_rq_issue，禁止加载 |
+| 普通用户加载 CPU | PermissionDenied | load | -EPERM | 本机实测 |
+| 无效 ELF | ObjectError | open | -4001 | 本机 libbpf 1.6.3 打开 /dev/null |
+| 未知加载失败 | LoadFailed | load | -EINVAL | 受控输入，不能据此推断 Map 不受支持 |
+| 第二次挂载失败 | AttachFailed | attach | -EIO | 受控注入，保留程序名、section、对象路径 |
+| BTF 解析异常 | Unknown | btf | -EINVAL | 受控输入，不能按缺少 BTF 处理 |
+
+`error` 保留负错误码，日志同时保留 libbpf 原始输出。加载阶段的 `-EACCES` 可能来自校验器，保留为 `LoadFailed`。
+构建头文件只提供编译时类型，已有 `.bpf.o` 仍需运行内核类型完成 CO-RE 字段重定位。标准路径缺失时允许 libbpf 查找匹配映像。
+CMake 为 x86_64 和 aarch64 分别选择 x86 和 arm64。寄存器约定和系统调用号依赖目标架构，不跨架构复用对象。
+
+### 模块依赖
+
+四个 BPF 模块均使用 HASH、ARRAY、RINGBUF，CPU、Lock、I/O 还使用 PERCPU_ARRAY。实际加载验证 Map 创建、校验器与 CO-RE，实际挂载验证事件和权限。使用具备相应权限的服务身份复测，不能从内核版本、UID 或单次 feature 输出推断实际可挂载。
+
+| 模块 | 采集及参数约束 | 失败定位与处理 |
+|---|---|---|
+| Syscall | raw_syscalls 的 sys_enter.id、sys_exit.ret，使用 task_struct、pid 和命名空间字段 | 核对 tracepoint、运行 BTF 和命名空间配置 |
+| CPU | sched_wakeup、sched_wakeup_new、sched_process_free 接收 task_struct 指针，sched_switch 依次读取 preempt、prev、next、prev_state | 核对四个原始签名及 start_boottime，保留不匹配的跟踪点名称 |
+| Lock | raw_syscalls 进入与退出、sched_process_exit，读取 futex 号、地址、操作和返回值 | 核对目标架构的 futex 号、PID 命名空间及跟踪点 |
+| I/O | block_rq_issue、block_rq_requeue 取 request 指针，block_rq_complete 另取 1 字节状态和 4 字节长度，__blk_mq_free_request 首参为 request 指针 | 无法确认签名即停止。核对 request.q、磁盘字段、kprobe 符号及权限 |
+| Memory | 枚举 /proc，读取 meminfo、vmstat、self/status，采样时读取各 PID 的 status | 核对 procfs 挂载和可见性，自身可读不保证其他 PID 可读 |
+
+### 支持矩阵与证据
+
+2026-12-23，基于 057f6d3 的 W7-05 工作区。Ubuntu 26.04 LTS，WSL2 x86_64，64 位用户空间，libbpf 1.6.3。
+本机 BTF SHA-256 为 `55cdb8ae39bae9966047ed0592044309f5474eed017ae79c09ef4f7d56eabab5`。Pi 行为本次双内核实测，历史结果另见下文。
+
+| 环境、内核 | BTF / 构建 | Syscall | CPU | Lock | I/O | Memory | 方法与建议 |
+|---|---|---|---|---|---|---|---|
+| WSL2 6.18.33.2-microsoft-standard-WSL2 | 可读 / 完整 | 挂载 | 挂载 | 挂载 | 挂载 | 有报告 | 特权启动，status 五项开启，report 五项非空，退出 0 |
+| 同一 WSL2 | 可读 / Core-only | 实采 | 实采 | 未构建 | 未构建 | 保留 | pi-core 验证前两项，显式关闭 Lock、I/O |
+| Pi 3 B+ ARM64 原厂 6.18.39+rpt-rpi-v8 | 无运行 BTF / 复用完整与核心构建 | 缺 BTF | 缺 BTF | 缺 BTF | 缺 BTF | 独立实采 | BPF 预检明确失败，Memory 独立负载通过 |
+| Pi 3 B+ ARM64 6.18.60-v8-kylinrca-btf+ | 可读 / 完整 | 实采 | 实采 | 实采 | 实采 | 实采 | 五模块同时运行及五项独立场景均通过 |
+| 同一 Pi BTF 内核 | 可读 / Core-only | 实采 | 实采 | 未构建 | 未构建 | 保留 | 核心组合通过，显式请求任一缺失探针均退出 2 |
+
+WSL2 两种构建各通过 33/33 项 CTest。特权测试连续三轮先在第二次挂载注入失败，再完整挂载，每轮结束 FD 数恢复。五模块运行、核心采集及开关模式测试结束后，比较相邻的 bpftool 程序、Map 和 Link 清单，未见新增残留，测试 Socket 已移除。WSL2 缺 BTF、签名不符和未知加载失败属于受控输入，真实缺 BTF 另见 Pi 记录。
+
+### Pi 3 B+ 双内核对照（2026-12-23）
+
+设备为 Raspberry Pi 3 Model B Plus Rev 1.3，aarch64、64 位，Clang 19.1.7、bpftool 7.7.0、libbpf 开发包 1.5.0。
+使用 057f6d3 加本次工作区源码，在独立目录生成测试快照。两套内核的特权 feature 检查均支持上述四种 Map 和 tracepoint、raw_tracepoint、kprobe。
+原厂内核执行 `scripts/build_arm64.sh` 在 BTF 检查处退出 2。随后用已有 tryboot 配置启动 BTF 内核，原生构建工具和探针，未修改默认内核。
+
+- 运行内核 BTF SHA-256 为 `18221ecb06decb9c27a534002f10887f761c52cc3b90f0da8e170032f356f0fe`。四个对象联合提取最小 BTF 成功，实际挂载与事件采集也通过。
+- 完整构建 CTest 33/33，补充场景错误分类后单独复跑 pi_scenarios_cleanup 通过。普通用户的 CPU、I/O 预检通过，加载返回 -EPERM。特权测试三轮部分挂载失败与重试通过。全开时 status 五项为真，report 五项非空，退出 0，Socket 删除。BPF 程序、Map、Link 前后清单一致。
+- Core-only 在独立目录构建 daemon、客户端、能力测试及 Syscall 身份测试。kernel_capability 1/1 和 pi-core 通过，未跑全套 Core-only CTest。完整构建也通过 pi-core。
+- 首轮五项场景与核心构建并行，Memory 的 64 MiB 负载正常结束，5 秒内观测到最低可用率 52.86%，未达到该轮触发线 45.60%，验收失败。编译完成后以相同参数单独复测及整套复测均通过。整套复测五项均为 passed，Memory 最低 72.81%，当轮触发线 75.16%。阈值由每轮基线计算，未修改验收逻辑。I/O 使用临时 loop 镜像并完成清理。
+
+普通重启回到原厂内核后没有重编译。完整及核心两套 daemon、客户端与探针共 10 个文件逐项通过 SHA-256 校验。完整构建 daemon 的 SHA-256 为 `d29354e8c2fcba8a2f85e41f962f60a003ec6014d4da3c71ca7fa0d469266ab1`。
+
+- 普通用户下测试完整全开、四个 BPF 模块分别单开、核心构建启用 Syscall 和 CPU，共六组。均在加载前返回 `No runtime kernel BTF for CO-RE stage=btf error=-3`，进程退出 1，均未留下监听 Socket。全开时按顺序报告第一个失败的 Syscall。原厂内核受控能力测试也通过。
+- 显式只开 Memory，64 MiB、5 秒负载实测通过，目标进程 RSS 为 73832 KiB，告警、恢复和 Socket 清理均通过。这组配置由测试显式选择，不能据此认定已自动降级。
+- 本机证据目录 `build/w705-pi/`。查看 `btf/ctest.log`、`btf/live.log`、`btf/all.out`、`btf/core-pipeline/results.json`、`btf/idle-scenarios/results.json`、`stock/comparison.log`、`stock/memory/memory/results.json`。首轮 Memory 失败记录在 `btf/scenarios/memory/`。远端使用独立测试快照，`btf/validation.patch` 为随后更新的验收脚本和回归用例，不改变二进制文件。
+
+### 复现命令
+
+在仓库根目录按 README 构建后执行以下命令。完整构建目录与核心目录必须分开，避免旧对象干扰。
+
+```bash
+uname -a
+getconf LONG_BIT
+test -r /sys/kernel/btf/vmlinux && sha256sum /sys/kernel/btf/vmlinux
+sudo bpftool feature probe kernel
+bpftool gen min_core_btf /sys/kernel/btf/vmlinux build/min.btf build/*.bpf.o
+ctest --test-dir build -R '^(kernel_capability|io_request_lifecycle|io_module_config|daemon_integration)$' --output-on-failure
+ctest --test-dir build-core -R kernel_capability --output-on-failure
+sudo ./build/kylinrca_capability_test --live
+sudo python3 -B scripts/check_daemon.py --build build --suite modes
+sudo python3 -B scripts/check_daemon.py --build build-core --suite pi-core
+sudo python3 -B scripts/pi_scenarios.py --build build --duration 5
+sha256sum build/kylinrcad build/kylinrca_client build/*.bpf.o build-core/kylinrcad build-core/kylinrca_client build-core/*.bpf.o > build/arm64.sha256
+# 普通重启回到原厂内核后，在相同目录执行下列命令。
+sha256sum -c build/arm64.sha256
+sudo ./build/kylinrcad --config config/kylinrca.conf.example
+python3 -B scripts/pi_scenarios.py memory --build build --duration 5
+```
+
+WSL2 目录为 `build/w705-full`、`build/w705-core`，对应的 `.ctest` 文件记录两轮结果。
+`build/w705/` 下的 features.log、live.log、all.log、status.json、report.json、verify-core/、verify-modes/ 和 *.verify-start、*.verify-end 为本地证据，构建目录不入库。
+待 W7-03 有可测试版本后，用相同的 ARM64 产物独立复核允许降级、严格失败、无可用模块和能力恢复后重启。保留配置、日志、退出码、status、report 及清理结果。
+
 ## 历史能力预检与 W4 验收
 
 以下章节保留对应内核、提交、构建步骤和实测结果。

@@ -70,7 +70,8 @@ add_library(kylinrca_lock_collector STATIC src/lock/collector.cpp)
 target_link_libraries(kylinrca_lock_collector PRIVATE PkgConfig::LIBBPF)
 add_library(kylinrca_memory_collector STATIC src/memory/collector.cpp)
 
-add_library(kylinrca_bpf_capture STATIC src/bpf_probe.cpp src/ring_buffer_consumer.cpp src/io/collector.cpp)
+add_library(kylinrca_bpf_capture STATIC
+    src/kernel_capability.cpp src/bpf_probe.cpp src/ring_buffer_consumer.cpp src/io/collector.cpp)
 target_link_libraries(kylinrca_bpf_capture PUBLIC
     kylinrca_event_queue kylinrca_logger PkgConfig::LIBBPF)
 
@@ -120,7 +121,18 @@ target_link_libraries(kylinrca_lock_wait_workload PRIVATE Threads::Threads)
 add_executable(kylinrca_lock_test scenarios/lock_test.cpp)
 target_link_libraries(kylinrca_lock_test PRIVATE Threads::Threads)
 
-foreach(target kylinrcad kylinrca_probe_capture)
+# 受控测试只替换 libbpf 系统边界，启动、错误分类和析构均使用生产代码。
+add_executable(kylinrca_capability_test tests/kernel_capability_test.cpp)
+target_link_libraries(kylinrca_capability_test PRIVATE kylinrca_bpf_capture kylinrca_syscall_collector)
+target_compile_options(kylinrca_capability_test PRIVATE -UNDEBUG)
+target_compile_definitions(kylinrca_capability_test PRIVATE
+    KYLINRCA_TEST_CORE_ONLY=$<BOOL:${KYLINRCA_CORE_ONLY}>
+    KYLINRCA_SYSCALL_BPF_OBJECT="${SYSCALL_BPF_OBJECT}")
+target_link_options(kylinrca_capability_test PRIVATE
+    -Wl,--wrap=btf__parse,--wrap=btf__load_vmlinux_btf,--wrap=bpf_object__load,--wrap=bpf_program__attach)
+add_dependencies(kylinrca_capability_test syscall_bpf)
+
+foreach(target kylinrcad kylinrca_probe_capture kylinrca_capability_test)
     # Core-only 的 Lock/I/O 路径为空，避免程序加载其他构建留下的探针。
     target_compile_definitions(${target} PRIVATE KYLINRCA_CPU_BPF_OBJECT="${CPU_BPF_OBJECT}"
         KYLINRCA_LOCK_BPF_OBJECT="${LOCK_BPF_OBJECT}" KYLINRCA_IO_BPF_OBJECT="${IO_BPF_OBJECT}")
@@ -132,6 +144,7 @@ endforeach()
 
 # 单元测试使用生产库。只在仍使用 assert 的测试翻译单元中保留断言，发布构建也检查结果。
 enable_testing()
+add_test(NAME kernel_capability COMMAND kylinrca_capability_test)
 add_executable(kylinrca_analysis_window_test tests/analysis_window_test.cpp)
 add_test(NAME analysis_window COMMAND kylinrca_analysis_window_test)
 add_executable(kylinrca_syscall_analyzer_smoke tests/syscall_analyzer_smoke.cpp)

@@ -199,20 +199,50 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         return config_error;
     }
 
-    // 若配置要求当前构建未提供的探针，在挂载前报错，避免静默降级。
-    if (config.enable_lock && KYLINRCA_LOCK_BPF_OBJECT[0] == '\0') {
-        runtime_log.log(LogLevel::Error, "lock", "Probe omitted by core-only build; set enable_lock=false");
-        return config_error;
+    // 空路径只表示构建时省略。先查构建，再让启用的探针共享一次 BTF 预检，挂载前释放类型信息。
+    // Memory 延续采样器的逐字段容错策略，不因单项 procfs 不可读而中止启动。
+    struct RequestedProbe {
+        const char* name;
+        bool enabled;
+        const char* path;
+    };
+    const RequestedProbe probes[] = {
+        {"syscall", config.enable_syscall, KYLINRCA_SYSCALL_BPF_OBJECT},
+        {"cpu", config.enable_cpu, KYLINRCA_CPU_BPF_OBJECT},
+        {"lock", config.enable_lock, KYLINRCA_LOCK_BPF_OBJECT},
+        {"io", config.enable_io, KYLINRCA_IO_BPF_OBJECT}
+    };
+    for (const auto& probe : probes) {
+        if (!probe.enabled) continue;
+        const auto build = check_probe_build(probe.path);
+        if (build.status == CapabilityStatus::NotBuilt) {
+            runtime_log.log(LogLevel::Error, probe.name, build.reason + "; set enable_" + probe.name + "=false");
+            return config_error;
+        }
     }
-    if (config.enable_io && KYLINRCA_IO_BPF_OBJECT[0] == '\0') {
-        runtime_log.log(LogLevel::Error, "io", "Probe omitted by core-only build; set enable_io=false");
-        return config_error;
+    {
+        KernelCapabilities kernel;
+        if (config.enable_memory) {
+            const auto memory = kernel.check("memory");
+            if (memory.status != CapabilityStatus::Prechecked)
+                runtime_log.log(LogLevel::Warn, "memory", memory.reason + " stage=" + memory.stage +
+                                " error=" + std::to_string(memory.error));
+        }
+        for (const auto& probe : probes) {
+            if (!probe.enabled) continue;
+            const auto result = kernel.check(probe.name);
+            if (result.status != CapabilityStatus::Prechecked) {
+                runtime_log.log(LogLevel::Error, probe.name, result.reason + " stage=" + result.stage +
+                                " error=" + std::to_string(result.error));
+                return 1;
+            }
+        }
     }
 
     // RingBuffer 回调和定时采样都在主线程投递，队列的生命周期覆盖接收器和 worker。
     EventQueue queue(config.event_queue_capacity);
 
-    //分别持有对应的 BPF 对象和挂载连接
+    // 按模块持有对象与连接。启动失败时先销毁下方的接收器，再释放各探针。
     BpfProbe syscall_probe;
     BpfProbe cpu_probe;
     BpfProbe lock_probe;
@@ -220,11 +250,6 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
 
     RingBufferConsumer consumer(queue); // 统一接收四个 BPF 对象的事件，再把副本送入公共队列。
 
-    // 在任何模块开始挂载前确认 I/O 所需的内核参数形式；不兼容就明确退出，不猜测结构和参数。
-    if (config.enable_io && !io_probe_compatible()) {
-        runtime_log.log(LogLevel::Error, "io", "Kernel BTF unavailable or unsupported block raw tracepoint signature");
-        return 1;
-    }
     const uint64_t started_ns = cpu_monotonic_ns();
 
     // run 只为启用的探针解析路径。安装版只取构建路径中的文件名，打开失败时不回退到开发目录。

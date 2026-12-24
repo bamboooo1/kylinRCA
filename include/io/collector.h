@@ -15,8 +15,6 @@ struct IoProbeHealth {
     std::array<uint64_t, IO_LIFE_MAX> lifecycle{}; // 重排完成、最大重排次数和释放清理等生命周期统计。
     uint64_t pending = 0; // io_starts 中仍保留开始记录的数量；运行中遍历得到的是近似值。
 };
-// 加载前读取内核 BTF，确认三个块请求跟踪点的参数符合探针预期；不可读取或不兼容时返回 false。
-bool io_probe_compatible();
 // 加载后、挂载前写入设备过滤条件；device 为空采集全部设备，否则使用已经校验的“主设备号:次设备号”。
 // 找不到配置表或写入失败时返回 false。
 bool configure_io_probe(bpf_object* object, const std::string& device);

@@ -11,8 +11,8 @@ public:
     // 保存公共队列引用；收到原始事件后将其复制到该队列，供分析线程处理。
     explicit RingBufferConsumer(EventQueue& queue) : queue_(queue) {}
 
-    // 找到一个已加载 BPF 对象的 events 表，将其加入统一接收器；失败时返回 false。
-    bool add(bpf_object* object);
+    // 找到一个已加载 BPF 对象的 events 表，将其加入统一接收器；成功返回零，失败保留负错误码。
+    int add(bpf_object* object);
     // 主线程按给定毫秒数等待并消费内核事件；无探针时只等待，失败返回负错误码。
     int poll(int timeout_ms);
     // 在定时消息入队前或停止探针后消费现有事件，不等待；返回处理条数或负错误码。

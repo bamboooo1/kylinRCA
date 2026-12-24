@@ -32,6 +32,7 @@ flowchart LR
 | `bpf/*.bpf.c` | 在内核跟踪点处理事件，维护起点、计数和累计值，经 Map 或 RingBuffer 提供数据。 |
 | `include/event.h`、`include/bpf_abi/`、`bpf/include/` | 分别保存公共事件头和载荷、模块跨内核/用户态的 Map 布局，以及 BPF 私有辅助代码。 |
 | `src/kylinrcad.cpp` | 解析配置，调用模块 Collector 和 `BpfProbe`，驱动轮询、定时采样及退出。 |
+| `src/kernel_capability.cpp` | 按构建路径、运行内核 BTF、原始跟踪点签名和 procfs 返回分阶段结果。预检不创建内核对象，不负责决定是否降级。 |
 | `src/bpf_probe.cpp`、`src/ring_buffer_consumer.cpp` | 管理 BPF 对象与挂载连接。消费者接收多个探针的 RingBuffer，将记录交给队列校验与复制。 |
 | `src/event_queue.cpp`、`include/event_queue.h` | 保存内核记录的值副本及定时消息。版本、类型或精确长度不符时拒收；关闭后 worker 可以继续取完已有消息。 |
 | `include/analysis_window.h` | 用同一单调时钟起点和固定周期计算截止时间、已过周期数及下一期限。 |
@@ -52,7 +53,9 @@ flowchart LR
 1. 主线程读取公共配置和显式指定的模块规则。模块开关决定启用路径，至少开启一个模块。
    完整构建生成四种内核探针并支持用户态 Memory。Core-only 默认生成 Syscall 和 CPU 探针，
    两种服务示例均默认开启 Memory。省略的 Lock 或 I/O 若被配置启用，启动时会明确报错。
-2. I/O 启用时先检查运行内核的块请求跟踪点 BTF 签名。随后按模块打开、加载 BPF 对象，
+2. 启用的探针共享一次运行内核 BTF 预检。CPU 和 I/O 读取原始参数，必须确认跟踪点签名，
+   I/O 另核对释放函数的首参。Memory 单独检查 procfs，缺失指标沿用逐项容错。预检结束即释放 BTF。
+   随后按模块打开、加载 BPF 对象，`BpfProbe::result()` 保留实际启动结果、阶段、错误码和上下文。
    在挂载前写入自过滤、命名空间或设备配置，并登记事件缓冲区。Syscall 和 Lock 先挂退出一侧，
    以便请求开始被观察时已经可以取得完成记录。
 3. CPU 采样器建立基线，主线程创建初始快照，依次启动 Socket 接待、可选的资源采样线程和分析 worker，输出 Ready。
