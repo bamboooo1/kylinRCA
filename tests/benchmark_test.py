@@ -1,0 +1,213 @@
+"""#74 非特权回归。固定时间线核对归窗和身份，临时目录验证清理，正式 daemon 只开 Memory。"""
+
+from configparser import ConfigParser
+from copy import deepcopy
+from pathlib import Path
+import signal
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+BUILD = Path(sys.argv.pop(1)).resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import benchmark as bench
+from benchmark_metrics import NS, check_samples, summarize_phase
+from pi_scenarios import light_io_command
+
+
+def sample(i):
+    """生成三个时钟略微错开的读数，第一条不能参与速率计算。"""
+    return dict(pid=10, started_ns=1, monotonic_ns=i * NS + 100, queue_sampled_ns=i * NS + 50,
+                snapshot_ns=i * NS, snapshot_id=i, published_ns=i * NS + 5, queue_depth=1, queued_ticks=1,
+                total_enqueued=i, total_dequeued=i, queue_dropped=i, pending_dropped=i, pending_depth=0,
+                cpu_percent=i * 10 if i else None, threads=4, fd_count=20, rss_kib=200 + i,
+                enqueue_rate=1, dequeue_rate=1, events_per_sec={"cpu": i * 20})
+
+
+class MetricsTest(unittest.TestCase):
+    def test_time_domains(self):
+        rows = [sample(i) for i in range(5)]
+        check_samples(rows, rows[0])
+        data = summarize_phase(rows, NS + 80, 4 * NS + 80, 1000, {"cpu": True})
+        self.assertEqual(data["samples"], 3)
+        self.assertEqual(data["cpu_percent"]["mean"], 25)
+        self.assertEqual(data["events_per_sec"]["cpu"]["mean"], 70)
+        self.assertEqual(data["rss_growth_kib"], 2)
+        self.assertEqual(data["queue_dropped"], 2)
+        self.assertEqual(data["pending_dropped"], 2)
+        self.assertNotIn("memory", data["events_per_sec"])
+
+    def test_missing_and_repeated(self):
+        rows = [sample(i) for i in (0, 1, 3)]
+        rows[0]["cpu_percent_reason"] = "no_baseline"
+        rows[1].update(snapshot_ns=0, snapshot_id=0, cpu_percent=None,
+                       events_per_sec={"cpu": None, "cpu_reason": "repeated_snapshot"})
+        data = summarize_phase(rows, 0, 4 * NS, 1000, {"cpu": True})
+        self.assertEqual(data["cpu_percent"]["mean"], 30)
+        self.assertEqual(data["invalid_reasons"], {"no_baseline": 1, "repeated_snapshot": 1})
+        self.assertEqual(data["missing_estimate"], 1)
+        self.assertEqual(data["repeated_snapshots"], 1)
+        empty = summarize_phase(rows, 5 * NS, 6 * NS, 1000, {})
+        self.assertIsNone(empty["cpu_percent"]["mean"])
+        self.assertIsNone(empty["pending_dropped"])
+
+    def test_invalid_sequences(self):
+        for change in (dict(pid=11), dict(started_ns=3), dict(queue_depth=3),
+                       dict(monotonic_ns=0), dict(queue_dropped=0)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_samples([sample(1), dict(sample(2), **change)], sample(1))
+
+    def test_ipc_percentiles_include_failures(self):
+        rows = [dict(command=cmd, elapsed_ms=i, error="timeout" if i == 100 else None)
+                for i in range(100, 0, -1) for cmd in bench.check_ipc.COMMANDS]
+        for stats in bench.check_ipc.summarize(rows).values():
+            self.assertEqual([stats[k] for k in ("success", "failed", "p50_ms", "p95_ms", "p99_ms", "max_ms")],
+                             [99, 1, 50, 95, 99, 100])
+
+
+class ScenarioTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.args = SimpleNamespace(build=BUILD, mode="smoke", service_identity=None, duration=3, recovery=8,
+                                    timeout=15, cooldown=1, warmup=1, poll_ms=250, ipc_rounds=32,
+                                    ipc_interval_ms=100, socket=self.root / "s", io_mib=32)
+
+    def test_installed_only_appends(self):
+        path = self.root / "old.ndjson"
+        path.write_text("previous\n")
+        self.args.mode = "installed"
+        instance = dict(pid=1, started_ns=2, baseline={})
+        case = dict(cleanup={})
+        with patch.object(bench.service, "running_instance", return_value=instance), \
+                patch.object(bench, "installed_settings", return_value=(path, "full", 1000)), \
+                patch.object(bench.service, "check_identity") as verify, \
+                patch.object(bench.service, "unit_state"), patch.object(bench.service, "cli"), \
+                patch.object(bench, "start_daemon") as start:
+            with bench.target(self.args, self.root, case, [], None, bench.MODULES):
+                with path.open("a") as stream:
+                    stream.write("new\n")
+            start.assert_not_called()
+            verify.assert_called_once()
+            self.assertTrue(case["cleanup"]["service_unchanged"])
+        self.assertEqual((self.root / "resources.ndjson").read_text(), "new\n")
+
+    def test_mixed_frame_and_wrong_pid(self):
+        status = dict(snapshot_id=1, pid=2, started_ns=3, state="running", completed_windows=1,
+                      modules=dict.fromkeys(bench.MODULES, True),
+                      processed_events=dict.fromkeys(bench.check_ipc.EVENT_MODULES, 5))
+        instance = dict(baseline=deepcopy(status))
+        with patch.object(bench.service, "cli", side_effect=[status, dict(snapshot_id=1), dict(snapshot_id=2)]):
+            self.assertIsNone(bench.read_frame(None, None, None, instance, "load"))
+        status.update(pid=3, snapshot_id=2)
+        with patch.object(bench.service, "cli", return_value=status), self.assertRaises(ValueError):
+            bench.read_frame(None, None, None, instance, "load")
+
+    def test_lock_after_exit(self):
+        burst = dict(pid=2, started_ns=100, stopped_ns=150)
+        case = dict(name="lock", target=dict(started_ns=100, stopped_ns=150, bursts=[burst]),
+                    before=dict(processed_events={"lock": 0}))
+        frame = dict(status=dict(window_start_ns=50, window_end_ns=200, snapshot_id=2,
+                                 sampling={"lock": "ok"}, processed_events={"lock": 1}),
+                     top={"lock": None}, report=dict(lock=None, diagnoses=[dict(type="LOCK_CONTENTION", evidence={"wait_count": 2},
+                            target=dict(kind="lock", pid=3, lock_addr="0x10"), window=dict(start_ns=50, end_ns=200))]))
+        bench.observe_load(case, frame, 205)
+        self.assertNotIn("diagnosis", case)
+        # 本轮有等待明细，但后台进程赢得了唯一主诊断，二者不能合并成一次命中。
+        frame["report"]["lock"] = dict(processes=[dict(pid=2, locks=[dict(wait_count=4)])])
+        bench.observe_load(case, frame, 206)
+        self.assertEqual(case["evidence"]["pid"], 2)
+        self.assertNotIn("diagnosis", case)
+        frame["report"]["lock"] = None
+        frame["report"]["diagnoses"][0]["target"]["pid"] = 2
+        bench.observe_load(case, frame, 210)
+        self.assertEqual(case["diagnosis_snapshot"], 2)
+        self.assertFalse(bench.recovered(case, frame))
+        frame["status"]["window_start_ns"] = 200
+        self.assertFalse(bench.recovered(case, frame))
+        frame["report"]["diagnoses"].clear()
+        self.assertTrue(bench.recovered(case, frame))
+
+    def test_no_false_memory_recovery(self):
+        case = dict(name="memory", target=dict(stopped_ns=200, recovery_percent=35))
+        memory = dict(state="unavailable", sample=dict(start_ns=199, mem_available_percent=38))
+        frame = dict(status=dict(window_start_ns=210, memory=memory), report=dict(diagnoses=[]))
+        self.assertFalse(bench.recovered(case, frame))
+        memory["state"] = "ok"
+        self.assertFalse(bench.recovered(case, frame))
+        self.assertNotIn("recovery_max_percent", case)
+        memory["sample"]["start_ns"] = 201
+        memory["sample"]["mem_available_percent"] = 34
+        self.assertFalse(bench.recovered(case, frame))
+        self.assertEqual(case["recovery_max_percent"], 34)
+        memory["sample"]["mem_available_percent"] = 38
+        frame["report"]["diagnoses"] = [dict(type="MEMORY_PRESSURE")]
+        self.assertFalse(bench.recovered(case, frame))
+        frame["report"]["diagnoses"].clear()
+        self.assertTrue(bench.recovered(case, frame))
+
+    def test_light_io_job(self):
+        self.args.duration = 8
+        task = dict(loop="/dev/loop8")
+        command = light_io_command(self.args, self.root, task["loop"])
+        job = ConfigParser()
+        job.read(command[1])
+        options = dict(job["global"])
+        self.assertEqual([options[k] for k in ("filename", "runtime", "size", "iodepth", "rate", "time_based")],
+                         [task["loop"], "8", "32m", "4", "4m", "1"])
+        write = dict(io_bytes=33554432, runtime=8001)
+        result = {"global options": options, "jobs": [dict(error=0, write=write)]}
+        bench.check_io_result(self.args, task, result)
+        write["runtime"] = 4001
+        with self.assertRaisesRegex(ValueError, "4001 ms"):
+            bench.check_io_result(self.args, task, result)
+        options["iodepth"] = "64"
+        with self.assertRaisesRegex(ValueError, "iodepth"):
+            bench.check_io_result(self.args, task, result)
+
+    def test_foreign_loop_and_cleanup(self):
+        task = dict(image="local", loop="/dev/loop8")
+        with patch.object(bench, "run", return_value="/dev/loop9"), self.assertRaises(ValueError):
+            bench.verify_loop(task)
+        case = dict(name="io", target={}, cleanup={})
+        with patch.object(bench, "check_support"), patch.object(bench, "run", side_effect=RuntimeError("setup")), \
+                patch.object(bench, "detach_loop_image") as detach, self.assertRaises(RuntimeError):
+            with bench.workload(self.args, self.root, case):
+                self.fail("不得执行 fio")
+        image = Path(case["target"]["image"])
+        detach.assert_called_once_with(image)
+        image.unlink()
+        image.parent.rmdir()
+
+    def test_interrupt_reaps_load(self):
+        task = dict(command=[sys.executable, "-c", "import time; time.sleep(30)"])
+        case = dict(name="cpu", target=task, cleanup={})
+        def interrupt(phase):
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            bench.exercise(self.args, self.root, case, interrupt)
+        self.assertTrue(case["cleanup"]["child_reaped"])
+        self.assertFalse(Path(f"/proc/{task['pid']}").exists())
+
+    def test_skip(self):
+        case = bench.run_case(self.args, self.root / "lock", "lock", ("memory",))
+        self.assertEqual(case["outcome"], "skipped")
+        self.assertNotIn("daemon_pid", case)
+
+    def test_live_ipc(self):
+        directory = self.root / "ipc"
+        case = bench.run_case(self.args, directory, "ipc", ("memory",))
+        self.assertEqual(case["outcome"], "passed", case.get("reason"))
+        self.assertEqual(case["ipc"]["success"], 128)
+        self.assertTrue(case["cleanup"]["socket_removed"])
+        self.assertEqual(case["cleanup"]["daemon_exit"], 0)
+        self.assertGreater(case["metrics"]["ipc"]["cpu_percent"]["n"], 0)
+        self.assertEqual(len((directory / "ipc" / "queries.jsonl").read_text().splitlines()), 128)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, bench.timed_out)
+    unittest.main()

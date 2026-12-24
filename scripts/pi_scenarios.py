@@ -2,6 +2,7 @@
 """顺序执行 Pi 轻量验收，保存真实 CLI 证据和进程回收结果。"""
 
 import argparse
+from configparser import ConfigParser
 from datetime import datetime, timezone
 import json
 import os
@@ -91,8 +92,25 @@ def check_support(build, module):
             raise ScenarioSkipped("缺少 loop 设备；在支持 loop 的设备上重跑")
 
 
-def workload_plans(args, output, modules, legacy, loop):
-    """按指定模块复用轻量负载并生成测试阈值，返回命令和要交给 daemon 的配置参数。"""
+def light_io_options(args, loop):
+    """返回轻量 I/O 的设备和负载限制，供生成作业与核对 fio 实际参数共用。"""
+    return dict(filename=str(loop), size=f"{args.io_mib}m", runtime=str(args.duration),
+                rate="4m", iodepth="4", thread="1")
+
+
+def light_io_command(args, output, loop):
+    """从共用模板生成本轮唯一的 fio 配置，避免模板中的时长、范围和队列深度覆盖命令行选项。"""
+    job = ConfigParser(interpolation=None)
+    job.read(ROOT / "scenarios/io_latency.fio")
+    job["global"].update(light_io_options(args, loop))
+    path = output / "workload.fio"
+    with path.open("x") as stream:
+        job.write(stream, space_around_delimiters=False)
+    return ["fio", str(path), "--output-format=json"]
+
+
+def workload_plans(args, output, modules, legacy, loop, *, configure=True, min_waiters=2):
+    """返回轻量负载及启动参数。连接已有服务时只生成负载，不写 daemon 规则。"""
     commands = {}
     options = []
     for module in modules:
@@ -110,17 +128,15 @@ def workload_plans(args, output, modules, legacy, loop):
             commands[module] = [str(args.build / "kylinrca_lock_test"), "--scenario", args.lock_mode, "--auto",
                                 "--threads", str(args.threads), "--hold-ms", str(args.hold_ms)]
             settings = {"minimum_wait_us": 1000, "average_wait_threshold_us": 1000,
-                        "max_wait_threshold_us": 1000, "minimum_waiting_threads": 2,
+                        "max_wait_threshold_us": 1000, "minimum_waiting_threads": min_waiters,
                         # 短负载可能只占一个窗口，保留诊断到下一轮 CLI 查询能够读取。
                         "recovery_windows": 3}
         else:
             device_stat = os.stat(loop)
             dev = f"{os.major(device_stat.st_rdev)}:{os.minor(device_stat.st_rdev)}"
-            commands[module] = ["fio", str(ROOT / "scenarios/io_latency.fio"), f"--filename={loop}",
-                                f"--size={args.io_mib}m", f"--runtime={args.duration}",
-                                "--rate=4m", "--iodepth=4", "--thread=1", "--output-format=json"]
+            commands[module] = light_io_command(args, output, loop)
             settings = {"device": dev, "latency_threshold_us": args.io_threshold_us, "min_samples": 2}
-        if not legacy:
+        if not legacy and configure:
             specific = output / f"{module}.conf"
             write_rules(specific, settings)
             options.extend([f"--{module}-config", str(specific)])
@@ -167,6 +183,20 @@ def observe(module, frame, workload, device):
         # 短竞争的明细可能已随窗口轮转，仍有效的诊断保留原窗口的等待统计。
         stats = {"lock_addr": diagnosis["target"]["lock_addr"], **diagnosis["evidence"]}
     return stats, diagnosis
+
+
+def check_lock_target(path, workload, diagnosis):
+    """进程退出后从日志补齐短命线程，若有竞争诊断则核对锁地址和等待线程归属。"""
+    text = path.read_text()
+    workload["tids"] = sorted(set(workload["tids"]) | set(map(int, re.findall(r"\btid=(\d+)", text))))
+    mutexes = [(int(address, 16), int(size)) for address, size in
+               re.findall(r"\bmutex_addr=(0x[0-9a-f]+) mutex_size=(\d+)", text)]
+    require("passed=1" in text and mutexes, "锁负载未报告有效运行结果")
+    if diagnosis is not None:
+        address = int(diagnosis["target"]["lock_addr"], 16)
+        require(any(start <= address < start + size for start, size in mutexes), "诊断锁地址与负载不符")
+        tids = set(diagnosis["evidence"]["waiting_tids"])
+        require(len(tids) >= 2 and tids <= set(workload["tids"]), "诊断等待线程与负载不符")
 
 
 def run_bpf_case(args, output, modules, result, *, legacy=False):
@@ -284,17 +314,8 @@ def run_bpf_case(args, output, modules, result, *, legacy=False):
 
         if "lock" in modules:
             workload = result["workloads"]["lock"]
-            text = (output / "lock-workload.log").read_text()
-            workload["tids"] = sorted(set(workload["tids"]) | set(map(int, re.findall(r"\btid=(\d+)", text))))
-            mutexes = [(int(address, 16), int(size)) for address, size in
-                       re.findall(r"\bmutex_addr=(0x[0-9a-f]+) mutex_size=(\d+)", text)]
-            require("passed=1" in text and mutexes, "锁负载未报告有效运行结果")
-            if args.lock_mode == "contention":
-                diagnosis = result["diagnoses"]["lock"]
-                address = int(diagnosis["target"]["lock_addr"], 16)
-                require(any(start <= address < start + size for start, size in mutexes), "诊断锁地址与负载不符")
-                tids = set(diagnosis["evidence"]["waiting_tids"])
-                require(len(tids) >= 2 and tids <= set(workload["tids"]), "诊断等待线程与负载不符")
+            diagnosis = result["diagnoses"]["lock"] if args.lock_mode == "contention" else None
+            check_lock_target(output / "lock-workload.log", workload, diagnosis)
         daemon.terminate()
         require(daemon.wait(timeout=10) == 0, "daemon 退出失败")
     finally:

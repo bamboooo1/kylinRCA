@@ -69,12 +69,14 @@ def run_query(args, row):
     """每次启动一个真实 CLI，耗时包含进程启动和输出读取。超时或启动失败时退出码保留为空。"""
     command = row["command"]
     started = time.monotonic_ns()
+    row["started_ns"] = started
     try:
         result = subprocess.run([args.client, "--socket", args.socket, *command.split()],
                                 capture_output=True, timeout=5)
     finally:
         row["elapsed_ms"] = (time.monotonic_ns() - started) / 1_000_000
     row["exit_code"] = result.returncode
+    row["stdout_bytes"] = len(result.stdout)
     require(result.returncode == 0 and not result.stderr,
             result.stderr.decode(errors="replace").strip() or f"CLI 退出码 {result.returncode}")
     output = result.stdout.decode()
@@ -90,25 +92,34 @@ def run_query(args, row):
     return data
 
 
+def percentile(ordered, percent):
+    """按最近秩法读取升序样本，缺样保留为空，避免把未观测到的延迟记为零。"""
+    return ordered[math.ceil(len(ordered) * percent / 100) - 1] if ordered else None
+
+
 def summarize(rows):
-    """按命令统计成功和失败次数，全部尝试的耗时排序后取第 ceil(95% × 次数) 个值及最大值。"""
+    """按命令对全部尝试计算延迟分位数，失败另计，保留原来的 P95 与最大值口径。"""
     summary = {}
     for command in COMMANDS:
         group = [row for row in rows if row["command"] == command]
         times = sorted(row["elapsed_ms"] for row in group)
         failed = sum(row["error"] is not None for row in group)
         summary[command] = {"success": len(group) - failed, "failed": failed,
-                            "p95_ms": times[math.ceil(len(times) * 0.95) - 1], "max_ms": times[-1]}
+                            "p50_ms": percentile(times, 50), "p95_ms": percentile(times, 95),
+                            "p99_ms": percentile(times, 99), "max_ms": times[-1]}
     return summary
 
 
-def run_validation(args, output):
-    """连续执行指定轮数。异常记入原序号并继续下一条，按首末 status 单独核对受控负载进展。"""
+def run_validation(args, output, *, expected=None, interval_ms=0):
+    """按轮查询，失败不重试。基准测试可绑定首个实例并指定轮间最短周期，独立运行默认连续查询。"""
     rows = []
     first = last = status = None
     previous_id = -1
     with (output / "queries.jsonl").open("x", buffering=1) as log:
         for iteration in range(1, args.rounds + 1):
+            if iteration > 1 and interval_ms:
+                time.sleep(max(0, next_round - time.monotonic()))
+            next_round = time.monotonic() + interval_ms / 1000
             report = None
             for command in COMMANDS:
                 row = {"seq": len(rows) + 1, "round": iteration, "command": command,
@@ -116,7 +127,7 @@ def run_validation(args, output):
                 try:
                     data = run_query(args, row)
                     if command == "status":
-                        check_status(data, first, row)
+                        check_status(data, first or expected, row)
                     require(row["snapshot_id"] >= previous_id, f"快照编号倒退，上次为 {previous_id}")
                     if command == "status":
                         last = row["status"]

@@ -106,6 +106,7 @@ Core-only 启用 Syscall 和 CPU 时，请在公共配置显式设置 `enable_lo
 
 ## 验收
 
+- [W7 双平台基线与字段说明](docs/w7-baseline.md) 介绍 `scripts/benchmark.py` 的免特权冒烟、独立候选和安装版采集。测试工具与被测构建可以来自不同提交。
 - `ctest --test-dir build --output-on-failure` 检查分析、样本、配置与 Socket。正式采集需要适用的内核能力和权限。
 - Ubuntu 安装版服务的五模块短测、资源采样和 6 小时验收口径见 [W6 稳定性验收](docs/w6-stability/README.md)。
 - 对已运行的服务执行 1000 次查询，使用 `scripts/check_ipc.py`。见 [IPC 实采结果与 Ubuntu 复测步骤](docs/w6-ipc/README.md)。
