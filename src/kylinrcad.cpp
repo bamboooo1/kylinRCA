@@ -256,13 +256,14 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     const auto probe_path = [&](const std::filesystem::path& built) {
         return bpf_dir.empty() ? built : bpf_dir / built.filename();
     };
-    // 起点和累计表按并发对象数预算。CPU 和 Syscall 可能突发，仍保留原环大小；
+    // 起点和累计表按并发对象数预算。CPU 环不变，Syscall 接收低频环让出的空间；
     // 只有低频 Lock 和 I/O 缩小环，显式 Lock 条目配置继续优先于预设。
     const unsigned entries = config.embedded ? 4096 : 16384;
     const unsigned light_ring = (config.embedded ? 128 : 256) * 1024;
     if ((config.enable_syscall &&
          !syscall_probe.start("syscall", probe_path(KYLINRCA_SYSCALL_BPF_OBJECT).c_str(),
-                              configure_syscall_namespace, consumer, runtime_log, {{"start_map", entries}})) ||
+                              configure_syscall_namespace, consumer, runtime_log,
+                              {{"start_map", entries}, {"events", syscall_ring_bytes(config.embedded)}})) ||
         (config.enable_cpu &&
          !cpu_probe.start("cpu", probe_path(KYLINRCA_CPU_BPF_OBJECT).c_str(),
                           configure_cpu_namespace, consumer, runtime_log,
