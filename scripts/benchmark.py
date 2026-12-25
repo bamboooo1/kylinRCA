@@ -24,8 +24,8 @@ from benchmark_metrics import NS, check_samples, summarize_phase, write_table
 from check_memory import MIB, WORKLOAD, available_memory, memory_plan
 from check_shutdown import check_shutdown_sequence
 from io_validation import detach_loop_image
-from pi_scenarios import (ROOT, ScenarioSkipped, check_lock_target, check_support, interrupted, light_io_options,
-                          observe, utc_now, workload_plans)
+from pi_scenarios import (LIGHT_IO_MIB_PER_SEC, ROOT, ScenarioSkipped, check_lock_target, check_support,
+                          interrupted, light_io_options, observe, utc_now, workload_plans)
 from validation_common import (MODULES, QueryLog, read_daemon_reports, require, run, save, start_daemon,
                                stop_monitor, write_case_config, write_rules)
 
@@ -149,7 +149,7 @@ def verify_loop(task):
 
 
 def check_io_result(args, task, result):
-    """核实 fio 实际参数和写入时间，启动耗时不能抵扣负载时长。失败时也保留实测值。"""
+    """用 fio 作业的写入字节和实际运行时间核对负载强度，超出容差时保留实测值并判失败。"""
     task["fio_options"] = result["global options"]
     jobs = result["jobs"]
     require(len(jobs) == 1 and not jobs[0]["error"], "fio 作业失败")
@@ -160,6 +160,11 @@ def check_io_result(args, task, result):
         require(actual == expected, f"fio 参数 {key} 实际为 {actual}，预期 {expected}")
     require(task["write_bytes"] > 0 and task["runtime_ms"] >= args.duration * 1000,
             f"fio 写入 {task['write_bytes']} 字节，运行 {task['runtime_ms']} ms，预期 {args.duration} 秒")
+    rate = task["write_bytes"] * 1000 / task["runtime_ms"] / MIB
+    task.update(write_mib_per_sec=rate, target_mib_per_sec=LIGHT_IO_MIB_PER_SEC)
+    # 允许块粒度和计时偏差，负载过轻或过重的结果均不能用于版本对照。
+    require(0.9 * LIGHT_IO_MIB_PER_SEC <= rate <= 1.1 * LIGHT_IO_MIB_PER_SEC,
+            f"fio 实测 {rate:.3f} MiB/s，超出目标 {LIGHT_IO_MIB_PER_SEC} MiB/s 的 ±10% 范围")
 
 
 def installed_settings(directory, instance):
@@ -511,6 +516,11 @@ def resources(directory, case):
     require(metrics["cpu_percent"]["n"] and metrics["rss_kib"]["n"] >= 2,
             "主阶段完整资源区间不足，延长负载、增加 IPC 轮次或缩短服务采样周期")
     require(not metrics["missing_estimate"], "主阶段资源采样中断，见 max_gap_ms")
+    if main == "idle":
+        # 保持空闲期无主动查询。窗口可能延迟发布，只采信本阶段已发布并被资源线程看到的新快照。
+        require(any(r["snapshot_id"] > case["before"]["snapshot_id"] and
+                    task["started_ns"] <= r["published_ns"] <= r["monotonic_ns"] < task["stopped_ns"]
+                    for r in rows), "空闲主阶段未观测到新发布的快照")
 
 
 def run_case(args, directory, name, enabled):

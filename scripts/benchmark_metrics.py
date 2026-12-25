@@ -49,8 +49,16 @@ def summarize_phase(rows, start, end, interval_ms, modules):
     times = [start, *(r["monotonic_ns"] for r in process), end]
     period = interval_ms * 1_000_000
     gaps = [b - a for a, b in zip(times, times[1:])]
-    reasons = Counter(reason for r in process for data in (r, r["events_per_sec"])
-                      for key, reason in data.items() if key.endswith("_reason"))
+    # 无效原因沿用各自指标的时钟。窗口去重前统计，保留每次重复采样的原因。
+    reasons = Counter()
+    for samples, fields in ((process, ("cpu_percent", "rss_kib", "threads", "fd_count")),
+                            (queue, ("enqueue_rate", "dequeue_rate"))):
+        for row in samples:
+            for field in fields:
+                if reason := row.get(f"{field}_reason"):
+                    reasons[reason] += 1
+    reasons.update(reason for row in windows for key, reason in row["events_per_sec"].items()
+                   if key.endswith("_reason"))
     result = dict(samples=len(process), duration_s=(end - start) / NS, max_gap_ms=max(gaps) / 1e6,
                   missing_estimate=sum(max(0, round(gap / period) - 1) for gap in gaps),
                   invalid_reasons=dict(reasons), repeated_snapshots=len(windows) - len(snapshots))

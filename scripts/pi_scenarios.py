@@ -24,6 +24,7 @@ from validation_common import (MODULES, QueryLog, query, require, run, save, sta
 
 ROOT = Path(__file__).resolve().parents[1]
 BPF_MODULES = ("cpu", "syscall", "lock", "io")
+LIGHT_IO_MIB_PER_SEC = 4
 
 # 共存验收只制造失败调用；Syscall 单项还在同一 PID 中产生成功写入，兼顾累计统计与诊断。
 SYSCALL_FAILURE_WORKLOAD = """
@@ -95,7 +96,7 @@ def check_support(build, module):
 def light_io_options(args, loop):
     """返回轻量 I/O 的设备和负载限制，供生成作业与核对 fio 实际参数共用。"""
     return dict(filename=str(loop), size=f"{args.io_mib}m", runtime=str(args.duration),
-                rate="4m", iodepth="4", thread="1")
+                rate=f"{LIGHT_IO_MIB_PER_SEC}m", iodepth="4", thread="1")
 
 
 def light_io_command(args, output, loop):

@@ -3,6 +3,7 @@
 from configparser import ConfigParser
 from copy import deepcopy
 from pathlib import Path
+import json
 import signal
 import sys
 import tempfile
@@ -22,6 +23,7 @@ def sample(i):
     return dict(pid=10, started_ns=1, monotonic_ns=i * NS + 100, queue_sampled_ns=i * NS + 50,
                 snapshot_ns=i * NS, snapshot_id=i, published_ns=i * NS + 5, queue_depth=1, queued_ticks=1,
                 total_enqueued=i, total_dequeued=i, queue_dropped=i, pending_dropped=i, pending_depth=0,
+                queue_peak_depth=1, pending_peak=0,
                 cpu_percent=i * 10 if i else None, threads=4, fd_count=20, rss_kib=200 + i,
                 enqueue_rate=1, dequeue_rate=1, events_per_sec={"cpu": i * 20})
 
@@ -53,6 +55,16 @@ class MetricsTest(unittest.TestCase):
         self.assertIsNone(empty["cpu_percent"]["mean"])
         self.assertIsNone(empty["pending_dropped"])
 
+    def test_invalid_reasons_follow_metric_clocks(self):
+        # 同一行的窗口、队列和进程读数分别落在三个连续阶段，边界归入右侧。
+        row = dict(sample(1), cpu_percent_reason="read_failed", enqueue_rate_reason="counter_reset",
+                   dequeue_rate_reason="counter_reset", events_per_sec={"cpu_reason": "repeated_snapshot"})
+        for start, expected in ((NS, {"repeated_snapshot": 1}), (NS + 50, {"counter_reset": 2}),
+                                (NS + 100, {"read_failed": 1})):
+            with self.subTest(start=start):
+                stats = summarize_phase([row], start, start + 50, 1000, {"cpu": True})
+                self.assertEqual(stats["invalid_reasons"], expected)
+
     def test_invalid_sequences(self):
         for change in (dict(pid=11), dict(started_ns=3), dict(queue_depth=3),
                        dict(monotonic_ns=0), dict(queue_dropped=0)):
@@ -75,6 +87,22 @@ class ScenarioTest(unittest.TestCase):
         self.args = SimpleNamespace(build=BUILD, mode="smoke", service_identity=None, duration=3, recovery=8,
                                     timeout=15, cooldown=1, warmup=1, poll_ms=250, ipc_rounds=32,
                                     ipc_interval_ms=100, socket=self.root / "s", io_mib=32)
+
+    def test_idle_requires_publication_before_recovery(self):
+        case = dict(name="idle", instance=dict(pid=10, started_ns=1, baseline=dict(modules={})),
+                    warmup_ns=0, target=dict(started_ns=NS, stopped_ns=4 * NS), end_ns=5 * NS,
+                    resource_interval_ms=1000, before=dict(snapshot_id=1))
+        rows = [dict(sample(i), snapshot_id=1, snapshot_ns=0, published_ns=5) for i in range(4)]
+        # 恢复期才发布延迟的窗口，窗口结束时间虽在空闲期，也不能作为推进证据。
+        rows.append(dict(sample(4), snapshot_id=2, snapshot_ns=3 * NS, published_ns=4 * NS))
+        path = self.root / "resources.ndjson"
+        path.write_text("\n".join(map(json.dumps, rows)))
+        with self.assertRaisesRegex(ValueError, "空闲"):
+            bench.resources(self.root, case)
+        rows[-2] = dict(sample(3), snapshot_id=2, snapshot_ns=2 * NS, published_ns=2 * NS + 5)
+        rows[-1] = sample(4)
+        path.write_text("\n".join(map(json.dumps, rows)))
+        bench.resources(self.root, case)
 
     def test_installed_only_appends(self):
         path = self.root / "old.ndjson"
@@ -166,6 +194,22 @@ class ScenarioTest(unittest.TestCase):
             bench.check_io_result(self.args, task, result)
         options["iodepth"] = "64"
         with self.assertRaisesRegex(ValueError, "iodepth"):
+            bench.check_io_result(self.args, task, result)
+
+    def test_light_io_rate(self):
+        self.args.duration = 8
+        task = dict(loop="/dev/loop8")
+        write = {}
+        result = {"global options": bench.light_io_options(self.args, task["loop"]),
+                  "jobs": [dict(error=0, write=write)]}
+        for size, runtime in ((128 * 1024, 8001), (32 * bench.MIB, 16000), (36 * bench.MIB, 8000)):
+            with self.subTest(size=size, runtime=runtime):
+                write.update(io_bytes=size, runtime=runtime)
+                with self.assertRaisesRegex(ValueError, "MiB/s"):
+                    bench.check_io_result(self.args, task, result)
+                self.assertAlmostEqual(task["write_mib_per_sec"], size * 1000 / runtime / bench.MIB)
+        for size in (36, 44):
+            write.update(io_bytes=size * bench.MIB, runtime=10000)
             bench.check_io_result(self.args, task, result)
 
     def test_foreign_loop_and_cleanup(self):
