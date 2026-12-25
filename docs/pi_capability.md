@@ -160,7 +160,32 @@ Pi 3 B+ 在 `6.18.60-v8-kylinrca-btf+` 上原生完整构建，`config_manager`�
 `daemon_integration`、`service_installation` 四项通过。构建和测试日志保存在设备
 `~/krca76-7bae4d0/build.log` 与 `ctest.log`。daemon SHA-256 为
 `a130817a65bee6cf3b34a65fcc21b1c6b91b3a54306f1fa0c44837e4f5014a0f`。
-此阶段的无 BTF 用例为受控输入，原厂内核实测和恢复验证按下节操作单独取证。
+此阶段的无 BTF 用例为受控输入。
+
+普通重启切换到原厂内核 `6.18.39+rpt-rpi-v8` 后，以普通用户复用上述 ARM64 构建。
+七个构建产物和验收脚本的 SHA-256 与重启前一致。标准 BTF 路径不存在，
+libbpf 在备用内核映像中也没有找到有效的 `.BTF` 段。三组实测均通过且未留下 Socket。
+
+| 场景 | 启动及查询结果 | 退出码 |
+| --- | --- | --- |
+| 五模块，默认严格 | Syscall 首先报告 `No runtime kernel BTF for CO-RE stage=btf error=-3` | 1 |
+| 允许降级，显式关闭 Memory | 四个探针均报告缺少 BTF，随后报 `No usable modules after capability fallback` | 1 |
+| 五模块，允许降级 | `status` 保留全部请求，只有 Memory 运行。四个探针均记录 `unsupported` 和 `btf`，对应热点及报告均为 `null` | 0 |
+
+降级实例的第 1、2 个完整窗口各有 3 份 Memory 样本，均出现测试阈值触发的 `MEMORY_PRESSURE`。
+第 3 个快照是唯一尾窗。配置、日志、CLI 原始响应和退出记录在 Pi 的
+`~/w7-evidence/pi76/stock/`，WSL 备份在 `build/w76/pi76/stock/`。
+
+首次切回 BTF 内核后，进程内三轮挂载失败和 FD 回收检查通过。Syscall 已挂载时打开损坏的 CPU
+对象，日志出现 `stage=open error=-4001`，退出 1，Socket、程序、Map 和 Link 均无新增残留。
+随后五模块全部启用，但验收脚本在首窗误判失败。该窗结束时间为 365367509750 ns，
+CPU 差分起点为 365443948328 ns，晚约 76 ms。首窗已有 Memory 读数，CPU 仍在等首次采样，
+因而 CPU 热点及报告为 `null`。第 2 个完整窗口已出现 CPU 差分。原始记录保留在
+`~/w7-evidence/pi76/recovered/`，WSL 备份在 `build/w76/pi76/recovered-first/`。
+
+修正后，脚本在原有 10 秒期限内等待实际启用模块结束 `waiting_for_sample`，遇到
+`unavailable` 或开关与采样状态矛盾立即失败。仍须取得两份不同的新样本，每份均要求
+三个 CLI 查询来自同一完整窗口、热点及报告与模块开关一致、Memory 测试诊断存在。
 
 ### 操作顺序
 

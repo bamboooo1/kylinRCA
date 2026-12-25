@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 
+from check_ipc import check_top
 from check_pi_service import cli
 from check_shutdown import check_program_release, process_resources
 from validation_common import (MODULES, QueryLog, read_daemon_reports, require, run, save,
@@ -28,8 +29,23 @@ def rejected(build, directory, sock, enabled, marker, *, allow=True, options=(),
             and not sock.exists(), f"启动失败阶段或清理不符合预期，见 {directory}/daemon.log")
 
 
+def samples_ready(status):
+    """按实际开关检查各模块。首窗可能已有 Memory 读数但 CPU 尚无差分，仅等待明确的待采样状态。"""
+    ready = True
+    for name, enabled in status["modules"].items():
+        state = status["memory"]["state"] if name == "memory" else status["sampling"][name]
+        if enabled and state == "waiting_for_sample":
+            ready = False
+        else:
+            require(state == ("ok" if enabled else "disabled"),
+                    f"快照 {status['snapshot_id']} 的 {name} 采样状态异常 {state}")
+    if ready:
+        require(status["memory"]["sample"] is not None, "Memory 已就绪但缺少样本")
+    return ready
+
+
 def check_running(build, directory, sock, enabled, stages):
-    """使用真实 CLI 检查请求与实际开关。连续两窗观察新样本和测试阈值触发的诊断，最后核对尾窗。"""
+    """使用真实 CLI 检查请求与实际开关。取得两个有新样本和测试诊断的完整窗口，最后核对尾窗。"""
     directory.mkdir()
     requested = write_case_config(directory / "daemon.conf", enabled, socket_path=sock,
                                   window_ms=500, allow_module_fallback="true")
@@ -55,18 +71,21 @@ def check_running(build, directory, sock, enabled, stages):
                 for name, stage in stages.items():
                     item = reasons[name]
                     require(item["stage"] == stage and item["reason"] and
-                            item["status"] == ("not_built" if stage == "build" else "unsupported")
-                            and status["sampling"][name] == "disabled", f"{name} 降级原因不符")
+                            item["status"] == ("not_built" if stage == "build" else "unsupported"),
+                            f"{name} 降级原因不符")
                 sample = status["memory"]["sample"]
-                if not sample or (result["samples"] and sample["end_ns"] <= result["samples"][-1]):
+                if not samples_ready(status) or (result["samples"] and sample["end_ns"] <= result["samples"][-1]):
                     time.sleep(.08)
                     continue
                 top, report = [cli(sock, cmd, queries, client=build / "kylinrca_client")
                                for cmd in ("top", "report")]
                 if not status["snapshot_id"] == top["snapshot_id"] == report["snapshot_id"]:
                     continue
-                require(all((data[name] is not None) == on for name, on in active.items()
-                            for data in (top, report)), "热点或报告与实际模块不符")
+                require(report["window_complete"] and not report["final"], "未取得完整业务窗口")
+                check_top(top, status)
+                for name, on in active.items():
+                    require((report[name] is not None) == on,
+                            f"快照 {status['snapshot_id']} 的 {name} 报告与实际开关不符")
                 require(any(d["type"] == "MEMORY_PRESSURE" for d in report["diagnoses"]),
                         "未观察到测试阈值触发的 Memory 诊断")
                 result["samples"].append(sample["end_ns"])

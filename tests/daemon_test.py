@@ -24,7 +24,7 @@ BTF_STUB = sys.argv.pop(1)
 CORE = sys.argv.pop(1) == "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_daemon import SYSCALL_FAILURE_WORKLOAD, check_protocol
-from check_fallback import check_running, rejected
+from check_fallback import check_running, rejected, samples_ready
 from check_shutdown import check_shutdown_reports, run_shutdown
 from validation_common import (QueryLog, QueryRecorder, check_report_pair, parse_markdown_report,
                                read_daemon_reports, start_daemon, stop_monitor, write_case_config)
@@ -49,6 +49,24 @@ class CapabilityTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.sock = self.root / "daemon.sock"
         self.build = Path(DAEMON).parent
+
+    def test_fallback_sampling_readiness(self):
+        """复现 Pi 首窗已有 Memory 读数而 CPU 基线晚于窗末的情况，采样错误不能当成预热。"""
+        status = dict(snapshot_id=1, modules=dict(cpu=True, memory=True, io=False),
+                      sampling=dict(cpu="waiting_for_sample", io="disabled"),
+                      memory=dict(state="waiting_for_sample", sample=dict(end_ns=101)))
+        self.assertFalse(samples_ready(status))
+        status["memory"]["state"] = "ok"
+        self.assertFalse(samples_ready(status))
+        status["sampling"]["cpu"] = "ok"
+        self.assertTrue(samples_ready(status))
+        status["sampling"]["cpu"] = "unavailable"
+        with self.assertRaisesRegex(ValueError, "cpu"):
+            samples_ready(status)
+        status["sampling"]["cpu"] = "waiting_for_sample"
+        status["sampling"]["io"] = "ok"
+        with self.assertRaisesRegex(ValueError, "io"):
+            samples_ready(status)
 
     def test_missing_btf(self):
         """同一内核输入覆盖默认严格、无剩余模块、降级实采和显式关闭。"""
