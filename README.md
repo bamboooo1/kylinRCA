@@ -101,8 +101,10 @@ sudo ./build/kylinrca_client report --format markdown
 ./build/kylinrca_client --socket /tmp/kylinrca-memory.sock status
 ```
 
-Core-only 启用 Syscall 和 CPU 时，请在公共配置显式设置 `enable_lock=false` 和 `enable_io=false`。
-树莓派部署脚本和 `pi-core` 用例会使用对应的核心配置。
+默认严格启动。Core-only 请显式设置 `enable_lock=false` 和 `enable_io=false`，树莓派部署脚本已按此配置。
+需要跨内核运行时，可在公共配置写入 `allow_module_fallback=true`。例如运行内核没有可用 BTF 时，
+保留已请求的 procfs Memory，`status` 列出跳过的探针及原因。权限、对象和加载错误仍会中止启动。
+详见[模块降级策略](docs/module_configuration.md#模块降级策略)和[树莓派双内核复测](docs/pi_capability.md#w7-03-双内核复测)。
 
 ## 验收
 

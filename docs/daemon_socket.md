@@ -58,13 +58,28 @@ Linux 的 `--socket` 文件路径最多为 107 字节。路径合法但不存在
 | `cpu_sample_interval_ms` | CPU 的生效采样间隔，未配置时等于 `window_ms` |
 | `late_syscalls` | 完成时间早于当前窗口起点、只能纳入运行期累计的调用数 |
 | `pending_events` | Syscall、Lock、I/O 跨窗暂存区的总容量 `capacity`、发布时深度 `depth`、运行期峰值 `peak` 和累计丢弃数 `capacity_drops` |
-| `modules` | syscall/cpu/lock/io/memory 的实际启用状态 |
+| `modules` | syscall/cpu/lock/io/memory 的实际启用状态，保持原有五个布尔值 |
+| `requested_modules` | 同样五个键，配置解析后的请求，包含默认开启项 |
+| `allow_module_fallback` | 本次启动是否允许跳过确认不支持的探针 |
+| `degraded_modules` | 按模块名记录实际跳过原因，无降级时为 `{}` |
 | `queue_dropped` | 截至当前 tick 入队的用户态队列满累计拒收数，report 同步提供。计数增长期间诊断依据可能不完整 |
 | `processed_events` | 分析线程自启动以来消费的四类事件数量，不包含 tick |
 | `sampling` | syscall/cpu/lock/io 的采样状态，取值为 disabled、waiting_for_sample、ok、unavailable |
 | `cpu_scheduling_evidence_valid` | 有 CPU 使用率窗口时报告调度证据的有效性；没有该窗口时为 null |
 | `io` | I/O 累计读写、字节、无效/迟到/容量丢弃和 `probe` 计数；禁用时为 null |
 | `memory` | Memory 采样状态、采样间隔和最近样本 |
+
+当某项 `requested_modules` 为 false 时，用户已关闭该模块。请求为 true 且 `modules` 为 false
+时，查看 `degraded_modules` 对应项。示例为 Core-only 中跳过 Lock 的一条记录。
+
+```json
+{"lock":{"status":"not_built","stage":"build","error":0,"reason":"Probe omitted by core-only build"}}
+```
+
+`status` 取 `not_built` 或 `unsupported`，`stage` 取 `build`、`btf`、`tracepoint` 或 `kprobe`，
+`error` 是底层负错误码，没有底层错误时为 0。启动日志用 `off`、`enabled`、`degraded` 标明三种状态，
+降级另有告警。初始快照和后续窗口采用同一决策。被跳过的探针与用户关闭时一样，采样状态为
+`disabled`，`top` 与 `report` 的对应项为 `null`，不贡献诊断。严格失败时没有可查询的 Socket，查看启动错误日志。
 
 消费计数包含随后被分析器拒绝的事件。跨窗暂存事件在交给分析器时计入 `processed_events`。
 所有未来窗口共用 65,536 条额度，超限时只丢弃新到的跨窗事件，计入 `pending_events.capacity_drops`，

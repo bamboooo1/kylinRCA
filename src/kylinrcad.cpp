@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <string_view>
 #include <string>
 #include <stdexcept>
@@ -165,10 +166,83 @@ void prepare_diagnoses(std::size_t bytes)
         throw std::system_error(error, std::generic_category(), "redirect " + path);
 }
 
+// 启动前将请求转换为本次运行的实际开关，记录跳过原因并准备就绪摘要。
+// 预检通过返回 0，配置组合错误返回 2，内核错误或无可用模块返回 1。只有启动全部成功后才打印摘要。
+int select_modules(AppConfig& config, DegradedModules& degraded, std::string& ready, Logger& runtime_log)
+{
+    // 只修改本次启动的配置副本。挂载、各采样时钟、worker 和查询共用同一套实际开关。
+    struct RequestedProbe {
+        const char* name;
+        bool& enabled;
+        const char* path;
+    };
+    const RequestedProbe probes[] = {
+        {"syscall", config.enable_syscall, KYLINRCA_SYSCALL_BPF_OBJECT},
+        {"cpu", config.enable_cpu, KYLINRCA_CPU_BPF_OBJECT},
+        {"lock", config.enable_lock, KYLINRCA_LOCK_BPF_OBJECT},
+        {"io", config.enable_io, KYLINRCA_IO_BPF_OBJECT}
+    };
+    const auto any_enabled = [&] {
+        return config.enable_memory || std::any_of(std::begin(probes), std::end(probes),
+                                                    [](const auto& probe) { return probe.enabled; });
+    };
+    if (!any_enabled()) {
+        runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock, I/O or Memory");
+        return config_error;
+    }
+
+    // 仅接受预检明确判定的能力缺失。对象打开、加载或部分挂载失败仍走原有析构退出路径。
+    const auto accept = [&](const RequestedProbe& probe, const ModuleCapability& result) {
+        if (result.status == CapabilityStatus::Prechecked) return true;
+        const bool omitted = result.status == CapabilityStatus::NotBuilt;
+        const auto detail = result.reason + " stage=" + result.stage + " error=" + std::to_string(result.error);
+        if (!config.allow_module_fallback || (!omitted && result.status != CapabilityStatus::Unsupported)) {
+            runtime_log.log(LogLevel::Error, probe.name,
+                            omitted ? result.reason + "; set enable_" + probe.name + "=false" : detail);
+            return false;
+        }
+        probe.enabled = false;
+        degraded.emplace(probe.name, result);
+        runtime_log.log(LogLevel::Warn, probe.name, "requested=true enabled=false degraded: " + detail);
+        return true;
+    };
+    // 先检查构建组合，再共享运行内核 BTF，挂载前释放类型信息。
+    for (const auto& probe : probes)
+        if (probe.enabled && !accept(probe, check_probe_build(probe.path)))
+            return config_error;
+    {
+        KernelCapabilities kernel;
+        if (config.enable_memory) {
+            // 单项 procfs 不可读时保留其他有效读数。整个 procfs 缺失时不能宣称 Memory 可用。
+            const auto memory = kernel.check("memory");
+            if (memory.status != CapabilityStatus::Prechecked) {
+                const bool fatal = memory.status == CapabilityStatus::Unsupported;
+                runtime_log.log(fatal ? LogLevel::Error : LogLevel::Warn, "memory", memory.reason +
+                                " stage=" + memory.stage + " error=" + std::to_string(memory.error));
+                if (fatal) return 1;
+            }
+        }
+        for (const auto& probe : probes)
+            if (probe.enabled && !accept(probe, kernel.check(probe.name)))
+                return 1;
+    }
+    if (!any_enabled()) {
+        runtime_log.log(LogLevel::Error, "daemon", "No usable modules after capability fallback");
+        return 1;
+    }
+
+    for (const auto& probe : probes) {
+        const bool skipped = degraded.count(probe.name);
+        ready += std::string(" ") + probe.name + (probe.enabled ? "=enabled" : skipped ? "=degraded" : "=off");
+    }
+    ready += config.enable_memory ? " memory=enabled" : " memory=off";
+    return 0;
+}
+
 // main 将探针目录及各模块配置交给主线程。目录为空时沿用构建路径，模块组合无效返回 2，运行故障返回 1。
 // 公共窗口、CPU 和 Memory 各有期限，到期后复用队列通知 worker。正常停机返回 0。
 // 停止时结束 Socket 接待、回收资源线程、断开探针并消费尾部；最终消息结算尾窗，随后关闭队列并等待分析线程退出。
-int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const CpuConfig& cpu_config,
+int run(const std::filesystem::path& bpf_dir, AppConfig config, const CpuConfig& cpu_config,
         const LockConfig& lock_config, const IoConfig& io_config, const MemoryConfig& memory_config,
         const SyscallConfig& syscall_config)
 {
@@ -193,51 +267,10 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
                     " sample_interval_ms=" + std::to_string(memory_config.sample_interval_ms) +
                     " event_queue_capacity=" + std::to_string(config.event_queue_capacity) +
                     " resource_interval_ms=" + std::to_string(config.resource_interval_ms));
-    if (!config.enable_syscall && !config.enable_cpu && !config.enable_lock &&
-        !config.enable_io && !config.enable_memory) {
-        runtime_log.log(LogLevel::Error, "daemon", "Enable at least one of Syscall, CPU, Lock, I/O or Memory");
-        return config_error;
-    }
-
-    // 空路径只表示构建时省略。先查构建，再让启用的探针共享一次 BTF 预检，挂载前释放类型信息。
-    // Memory 延续采样器的逐字段容错策略，不因单项 procfs 不可读而中止启动。
-    struct RequestedProbe {
-        const char* name;
-        bool enabled;
-        const char* path;
-    };
-    const RequestedProbe probes[] = {
-        {"syscall", config.enable_syscall, KYLINRCA_SYSCALL_BPF_OBJECT},
-        {"cpu", config.enable_cpu, KYLINRCA_CPU_BPF_OBJECT},
-        {"lock", config.enable_lock, KYLINRCA_LOCK_BPF_OBJECT},
-        {"io", config.enable_io, KYLINRCA_IO_BPF_OBJECT}
-    };
-    for (const auto& probe : probes) {
-        if (!probe.enabled) continue;
-        const auto build = check_probe_build(probe.path);
-        if (build.status == CapabilityStatus::NotBuilt) {
-            runtime_log.log(LogLevel::Error, probe.name, build.reason + "; set enable_" + probe.name + "=false");
-            return config_error;
-        }
-    }
-    {
-        KernelCapabilities kernel;
-        if (config.enable_memory) {
-            const auto memory = kernel.check("memory");
-            if (memory.status != CapabilityStatus::Prechecked)
-                runtime_log.log(LogLevel::Warn, "memory", memory.reason + " stage=" + memory.stage +
-                                " error=" + std::to_string(memory.error));
-        }
-        for (const auto& probe : probes) {
-            if (!probe.enabled) continue;
-            const auto result = kernel.check(probe.name);
-            if (result.status != CapabilityStatus::Prechecked) {
-                runtime_log.log(LogLevel::Error, probe.name, result.reason + " stage=" + result.stage +
-                                " error=" + std::to_string(result.error));
-                return 1;
-            }
-        }
-    }
+    DegradedModules degraded;
+    std::string ready = "Ready";
+    if (const int error = select_modules(config, degraded, ready, runtime_log))
+        return error;
 
     // RingBuffer 回调和定时采样都在主线程投递，队列的生命周期覆盖接收器和 worker。
     EventQueue queue(config.event_queue_capacity);
@@ -293,7 +326,8 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     AnalysisWindow memory_clock(started_ns, uint64_t{memory_config.sample_interval_ms} * 1'000'000);
     ProcMemorySampler memory_sampler;
     DaemonAnalysisSettings analysis_settings{config, cpu_config.analyzer, lock_config.analyzer,
-                                             io_config.analyzer, memory_config, syscall_config.analyzer, cpu_interval_ms};
+                                             io_config.analyzer, memory_config, syscall_config.analyzer,
+                                             cpu_interval_ms, std::move(degraded)};
     SnapshotStore snapshots(initial_daemon_snapshot(analysis_settings, started_ns));
     UnixSocketServer query_server(config.socket_path, snapshots);
     try {
@@ -330,7 +364,7 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
         runtime_log.log(LogLevel::Error, "worker", error.what());
         return 1;
     }
-    runtime_log.log(LogLevel::Info, "daemon", "Ready");
+    runtime_log.log(LogLevel::Info, "daemon", ready);
 
     int result = 0;
 

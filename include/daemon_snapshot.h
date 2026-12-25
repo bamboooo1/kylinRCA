@@ -2,6 +2,7 @@
 #define KYLINRCA_DAEMON_SNAPSHOT_H
 
 #include "config_manager.h"
+#include "kernel_capability.h"
 #include "cpu/analyzer.h"
 #include "diagnosis.h"
 #include "io/report.h"
@@ -10,6 +11,7 @@
 #include "syscall/analyzer.h"
 
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -66,6 +68,9 @@ private:
     std::shared_ptr<const DaemonSnapshot> current_snapshot_;
 };
 
+// 只记录用户请求但在挂载前跳过的模块。用户主动关闭的模块没有降级原因。
+using DegradedModules = std::map<std::string, ModuleCapability>;
+
 // 分析线程读取各模块结果，生成同批查询字符串和最终 I/O 状态；不采集、不持仓库锁。
 // 各模块共用公共边界，真实采样时间单列；禁用模块和没有报告的窗口明确返回 null。
 DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
@@ -77,6 +82,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const LockAnalyzer& lock_analysis,
                                   const IoSnapshot& io_state,
                                   const MemorySnapshot& memory,
-                                  const std::optional<Diagnosis>& syscall_diagnosis);
+                                  const std::optional<Diagnosis>& syscall_diagnosis,
+                                  const DegradedModules& degraded = {});
 
 #endif

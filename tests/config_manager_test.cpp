@@ -68,7 +68,7 @@ int main(int argc, char** argv)
         require(defaults.log_level == LogLevel::Info && defaults.window_ms == 1000 &&
                 defaults.socket_path == "/run/kylinrca/kylinrca.sock" &&
                 defaults.enable_syscall && defaults.enable_cpu &&
-                defaults.enable_lock && defaults.enable_io && defaults.enable_memory, "bad defaults");
+                defaults.enable_lock && defaults.enable_io && defaults.enable_memory && !defaults.allow_module_fallback, "bad defaults");
 
         // 旧配置省略 Memory 时继承新版默认值，显式关闭仍然生效。
         std::istringstream legacy("window_ms=2000\n");
@@ -109,6 +109,10 @@ int main(int argc, char** argv)
         const auto overridden = ConfigManager::parse(explicit_window);
         require(overridden.embedded && overridden.window_ms == 1000 && overridden.event_queue_capacity == 16384,
                 "explicit full values must override embedded defaults");
+        std::istringstream fallback("allow_module_fallback=true\nprofile=embedded");
+        require(ConfigManager::parse(fallback).allow_module_fallback, "embedded fallback override");
+        rejects("allow_module_fallback=1", "true/false");
+        rejects("allow_module_fallback=false\nallow_module_fallback=true", "duplicate key");
         rejects("profile=full\nprofile=embedded", "duplicate key");
         for (const auto* value : {"999", "60001", "1000ms", "4294967296"})
             rejects(std::string("resource_interval_ms=") + value, "resource_interval_ms");

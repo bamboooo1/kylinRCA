@@ -19,6 +19,7 @@ struct DaemonAnalysisSettings {
     MemoryConfig memory;
     SyscallAnalyzerConfig syscall;
     uint32_t cpu_interval_ms = 0;
+    DegradedModules degraded{};
 };
 
 // 启动 Socket 前生成零计数快照，保留真实模块开关；尚无窗口报告。

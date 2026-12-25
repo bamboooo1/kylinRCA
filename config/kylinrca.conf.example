@@ -21,6 +21,10 @@ socket_path=/run/kylinrca/kylinrca.sock
 # 分析窗口毫秒数，整数范围 1..60000。
 window_ms=1000
 
+# 默认严格启动。设为 true 允许跳过构建省略、无运行时 BTF 或签名不兼容的探针。
+# 不会自动开启 Memory。权限、配置、对象或加载错误仍使启动失败。
+allow_module_fallback=false
+
 # 模块开关只接受 true/false。
 enable_syscall=true
 enable_cpu=true

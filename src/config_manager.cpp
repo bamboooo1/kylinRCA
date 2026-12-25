@@ -108,6 +108,8 @@ AppConfig ConfigManager::parse(std::istream& input)
             candidate.enable_lock = parse_bool(field);
         } else if (key == "enable_io") {
             candidate.enable_io = parse_bool(field);
+        } else if (key == "allow_module_fallback") {
+            candidate.allow_module_fallback = parse_bool(field);
         } else if (key == "enable_memory") {
             candidate.enable_memory = parse_bool(field);
         } else {

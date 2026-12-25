@@ -250,8 +250,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME resource_monitor COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_test.py"
         $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>)
     set_tests_properties(resource_monitor PROPERTIES TIMEOUT 25)
+    # 仅回归进程预加载模拟库，正式 daemon 不读取测试参数，也不改变系统 BTF。
+    add_library(kylinrca_test_btf SHARED tests/daemon_btf.cpp)
+    target_link_libraries(kylinrca_test_btf PRIVATE PkgConfig::LIBBPF)
     add_test(NAME daemon_integration COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/daemon_test.py"
-        $<TARGET_FILE:kylinrca_daemon_fixture> $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>)
+        $<TARGET_FILE:kylinrca_daemon_fixture> $<TARGET_FILE:kylinrcad> $<TARGET_FILE:kylinrca_client>
+        $<TARGET_FILE:kylinrca_test_btf> $<BOOL:${KYLINRCA_CORE_ONLY}>)
     set_tests_properties(daemon_integration PROPERTIES TIMEOUT 30)
 else()
     add_test(NAME daemon_pipeline COMMAND kylinrca_daemon_fixture --self-test)

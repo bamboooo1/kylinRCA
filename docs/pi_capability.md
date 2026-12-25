@@ -26,7 +26,7 @@ CPU runtime、Socket 查询、退出及清理，输出验收目录。查看目�
 sudo python3 -B scripts/check_daemon.py --build build/pi-deployment --suite pi-core
 ```
 
-Core-only 默认构建 Syscall、CPU 探针，并保留 Memory 用户态模块。手动启动时须显式关闭 Lock 和 I/O。
+Core-only 默认构建 Syscall、CPU 探针，并保留 Memory 用户态模块。默认严格启动需显式关闭 Lock 和 I/O。若允许降级，见[模块降级策略](module_configuration.md#模块降级策略)。
 x86_64 上运行 `pi-core` 可验证核心构建的入口与协议。ARM64 结论须来自 Pi 上的原生构建与实采。
 完整构建和查询说明见 [README](../README.md)。
 
@@ -35,7 +35,7 @@ x86_64 上运行 `pi-core` 可验证核心构建的入口与协议。ARM64 结�
 ### W7-05 的接口约定
 
 `include/kernel_capability.h` 定义单模块结果 `ModuleCapability{status, stage, error, reason}`。调用方按模块名保存结果。
-`src/kylinrcad.cpp` 继续严格启动，未在此任务引入自动降级。W7-03 可按以下顺序接入。
+`src/kylinrcad.cpp` 按以下顺序接入探测结果，严格模式为默认行为。
 
 1. 只对请求启用的 BPF 模块调用 `check_probe_build(构建路径)`。空路径得到 `NotBuilt`。非空路径的文件若在安装后丢失，由打开阶段报错。
 2. 在一个局部作用域共享 `KernelCapabilities kernel`，调用 `kernel.check("cpu")` 等。Memory 直接调用 `kernel.check("memory")`，不依赖 BTF。销毁时释放 BTF，预检不创建 Map、程序或连接。
@@ -126,7 +126,124 @@ python3 -B scripts/pi_scenarios.py memory --build build --duration 5
 
 WSL2 目录为 `build/w705-full`、`build/w705-core`，对应的 `.ctest` 文件记录两轮结果。
 `build/w705/` 下的 features.log、live.log、all.log、status.json、report.json、verify-core/、verify-modes/ 和 *.verify-start、*.verify-end 为本地证据，构建目录不入库。
-待 W7-03 有可测试版本后，用相同的 ARM64 产物独立复核允许降级、严格失败、无可用模块和能力恢复后重启。保留配置、日志、退出码、status、report 及清理结果。
+
+## W7-03 双内核复测
+
+### 定位与实现
+
+原厂内核上的失败发生在共享 BTF 预检，早于加载首个探针。仅把这一步改成继续执行，
+后续仍会按原开关打开对象、启动 CPU 采样和读取 I/O Map。只修改查询输出也无法改变采集行为。
+主线程现在在第一次挂载前完成选择，复用上面的 W7-05 结果，跳过项只修改本次启动的配置副本。
+内核恢复后重新读取同一份配置即可恢复全部请求，不写回配置。若已开始挂载，失败时先析构接收器，再释放探针和连接。
+
+调试时把三类环境问题分开核对。
+
+- Core-only 的空构建路径和安装后丢失对象含义不同。前者允许显式跳过，后者在打开对象时失败。
+- 生成 `vmlinux.h` 需要构建时的类型信息。保留头文件或旧对象不能代替运行内核的 CO-RE 类型。
+  标准路径不存在时仍让 libbpf 搜索备用来源。拒绝访问、解析错误和未知加载错误都不触发降级。
+- CPU 或 I/O 签名不符时保留具体符号。测试进程通过预加载小型测试库分别模拟无 BTF、缺少签名、
+  权限不足、损坏和加载失败。正式服务不依赖该库。无探针时主循环按采样时钟唤醒，Memory 使用真实 procfs。
+
+### 本轮调试记录
+
+2026-12-25，基于合并 #83 的 `7bae4d0`。WSL 完整和 Core-only 构建各通过 35/35 项 CTest。
+完整构建首轮的资源监控用例在 200 ms 窗口计数断言处失败，未改断言，单项连续三轮和整套复测均通过。
+未确定首轮失败原因。日志在 `build/w76/first-ctest.log`、`build/w76/ctest.log` 与 `build/w76-core/ctest.log`。
+
+WSL 另用真实 Core-only 构建请求 Lock、I/O 和 Memory。日志同时出现 `syscall=off`、
+`lock=degraded` 和 `memory=enabled`，两次查询均取得新样本和测试诊断，退出 0。
+关闭 Memory 后无剩余模块，退出 1。完整构建开启降级时，普通用户加载 Syscall 得到
+`stage=load error=-1`，指定缺少对象的目录得到 `stage=open error=-2`，均退出 1。
+四组均无 Socket 残留，原始记录在 `build/w76/manual-xactgkx5/`。
+
+Pi 3 B+ 在 `6.18.60-v8-kylinrca-btf+` 上原生完整构建，`config_manager`、`kernel_capability`、
+`daemon_integration`、`service_installation` 四项通过。构建和测试日志保存在设备
+`~/krca76-7bae4d0/build.log` 与 `ctest.log`。daemon SHA-256 为
+`a130817a65bee6cf3b34a65fcc21b1c6b91b3a54306f1fa0c44837e4f5014a0f`。
+此阶段的无 BTF 用例为受控输入。
+
+普通重启切换到原厂内核 `6.18.39+rpt-rpi-v8` 后，以普通用户复用上述 ARM64 构建。
+七个构建产物和验收脚本的 SHA-256 与重启前一致。标准 BTF 路径不存在，
+libbpf 在备用内核映像中也没有找到有效的 `.BTF` 段。三组实测均通过且未留下 Socket。
+
+| 场景 | 启动及查询结果 | 退出码 |
+| --- | --- | --- |
+| 五模块，默认严格 | Syscall 首先报告 `No runtime kernel BTF for CO-RE stage=btf error=-3` | 1 |
+| 允许降级，显式关闭 Memory | 四个探针均报告缺少 BTF，随后报 `No usable modules after capability fallback` | 1 |
+| 五模块，允许降级 | `status` 保留全部请求，只有 Memory 运行。四个探针均记录 `unsupported` 和 `btf`，对应热点及报告均为 `null` | 0 |
+
+降级实例的第 1、2 个完整窗口各有 3 份 Memory 样本，均出现测试阈值触发的 `MEMORY_PRESSURE`。
+第 3 个快照是唯一尾窗。配置、日志、CLI 原始响应和退出记录在 Pi 的
+`~/w7-evidence/pi76/stock/`，WSL 备份在 `build/w76/pi76/stock/`。
+
+首次切回 BTF 内核后，进程内三轮挂载失败和 FD 回收检查通过。Syscall 已挂载时打开损坏的 CPU
+对象，日志出现 `stage=open error=-4001`，退出 1，Socket、程序、Map 和 Link 均无新增残留。
+随后五模块全部启用，但验收脚本在首窗误判失败。该窗结束时间为 365367509750 ns，
+CPU 差分起点为 365443948328 ns，晚约 76 ms。首窗已有 Memory 读数，CPU 仍在等首次采样，
+因而 CPU 热点及报告为 `null`。第 2 个完整窗口已出现 CPU 差分。原始记录保留在
+`~/w7-evidence/pi76/recovered/`，WSL 备份在 `build/w76/pi76/recovered-first/`。
+
+修正后，脚本在原有 10 秒期限内等待实际启用模块结束 `waiting_for_sample`，遇到
+`unavailable` 或开关与采样状态矛盾立即失败。仍须取得两份不同的新样本，每份均要求
+三个 CLI 查询来自同一完整窗口、热点及报告与模块开关一致、Memory 测试诊断存在。
+
+### 恢复复测结果
+
+2026-12-25，Pi 3 B+ 切回 `6.18.60-v8-kylinrca-btf+`，运行时 BTF SHA-256 为
+`18221ecb06decb9c27a534002f10887f761c52cc3b90f0da8e170032f356f0fe`。
+使用 `8a272fa` 的验收脚本复测，未重新编译。与原厂内核对照的七个产物逐项校验一致。
+两次正常运行的配置仅临时 Socket 路径不同，均请求五模块并允许降级。脚本输出 `PASS recovered`，退出 0。
+修正脚本后，Pi 的 `daemon_integration` 通过，WSL 完整与 Core-only 构建重新运行 CTest 均通过 35/35 项。
+
+| 检查项 | 复测证据 |
+| --- | --- |
+| 部分初始化失败 | 三轮第二次挂载失败和重试后 FD 数均恢复。损坏 CPU 对象使 daemon 退出 1，未留下 Socket，程序、Map 和 Link 的前后 ID 集合分别相同 |
+| 模块恢复 | `requested_modules` 与 `modules` 五项均为 true，`degraded_modules` 为空。第 1 窗 CPU 仍待采样，第 2、3 窗的 `status`、`top` 和 `report` 分别同批，五个模块均有热点和统计对象 |
+| 采样与诊断 | 第 2、3 窗分别有 3、4 份 Memory 样本，均出现测试阈值触发的 `MEMORY_PRESSURE`。Syscall 累计消费量从 703 增至 1651，CPU 从 266 增至 504 |
+| 停机清理 | 第 5 个快照是唯一尾窗。daemon 退出 0，Socket 已删除，本实例持有的 14 个 BPF 程序 ID 均已释放 |
+
+这两个窗口内 Lock 和 I/O 的事件计数均为 0。本轮确认两者重新挂载且空窗可查询，未验证负载下的告警。
+Pi 证据目录为 `~/w7-evidence/pi76-retest/`，其中 `stock/` 是原厂阶段记录的原样副本，
+`recovered/` 为本次复测。WSL 在 `build/w76/pi76/retest/` 保存两阶段记录、复测脚本与集成测试日志。
+
+### 操作顺序
+
+在有可读 BTF 的内核上以普通用户构建完整版本。以下重启方式仅用于已部署并核对过一次性
+`tryboot.txt` 的这台 Pi 3 B+。安排好本地控制台和维护时间，停止其他会增删 BPF 对象的测试。
+原厂内核阶段和恢复阶段都在同一检出目录执行，期间不要重编译。每次复测使用新的证据目录。
+
+```bash
+export PATH="/usr/sbin:/sbin:$PATH"
+JOBS=2 bash scripts/build_arm64.sh
+ctest --test-dir build -R '^(config_manager|kernel_capability|daemon_integration|service_installation)$' --output-on-failure
+sudo reboot
+```
+
+回到原厂内核后检查 `uname -r`，以普通用户执行。若标准路径不存在但 libbpf 仍能找到备用类型，
+本轮无法复现无 BTF 条件，须核对启动日志。先确认输出 `PASS stock` 再切回 BTF 内核。
+
+```bash
+python3 -B scripts/check_fallback.py --build build --output "$HOME/w7-evidence/pi76" --phase stock
+sudo reboot '0 tryboot'
+```
+
+再次连接后核对 `uname -r` 和 `/sys/kernel/btf/vmlinux`，以具有 BPF 权限的用户执行恢复测试。
+
+```bash
+sudo python3 -B scripts/check_fallback.py --build build --output "$HOME/w7-evidence/pi76" --phase recovered
+sudo chown -R "$(id -u):$(id -g)" "$HOME/w7-evidence/pi76/recovered"
+```
+
+两阶段 `results.json` 记录内核、架构、BTF 和七个文件的 SHA-256。恢复阶段要求原厂阶段已通过且校验和一致。
+`stock/strict` 验证默认退出 1，`stock/none` 验证禁用 Memory 后无模块可用，
+`stock/fallback` 和 `recovered/restored` 采用相同模块请求和规则，使用独立临时 Socket。
+每组保存配置、启动日志、退出码和 Socket 清理结果。成功启动时还保存原始 CLI 与尾窗。
+测试将 Memory 触发线设为 99.99% 以检查连续窗口中的诊断通路，不作为真实内存压力或性能结论。
+
+`recovered/live.log` 记录三轮第二次挂载失败和重试，测试进程内部核对 FD 数恢复。
+`recovered/partial` 在 Syscall 已挂载后令 CPU 打开损坏对象，要求退出 1、无 Socket，
+并检查前后程序、Map 和 Link ID 的新增集合为空。随后使用正常对象验证五模块数据和正常停机。
+B 复测时请独立保存两阶段目录并在复核中注明提交、内核、校验和与结论。
 
 ## 历史能力预检与 W4 验收
 
