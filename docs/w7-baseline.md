@@ -73,7 +73,10 @@ sudo python3 -B scripts/benchmark.py --mode installed --build "$BUILD" \
 
 ## 场景与测量边界
 
-独立模式使用 full 配置、1000 ms 公共窗和 1000 ms 资源周期。完整构建同时启用五模块，
+独立模式默认使用 full 配置、1000 ms 公共窗和 1000 ms 资源周期。显式指定 `--profile` 时使用对应预设，
+保留 1000 ms 资源取样频率。可单独设置 `--window-ms`、`--cpu-ms`、`--memory-ms`、`--queue-capacity`。
+未指定 profile 时 Memory 专项保留原 250 ms 周期，显式选择预设时默认使用模块的 1000 ms。
+可额外指定 `--cases churn` 核验短进程累计统计，详见[单因素对照](w7-embedded.md)。完整构建同时启用五模块，
 核心构建跳过 Lock 和 I/O。目标模块按场景使用轻量测试阈值，其他模块沿用候选程序默认值。
 安装版只读取原配置，比较时须核对两端实际配置和模块。独立场景从新进程开始，安装版累计状态会保留，两种模式分组统计。
 

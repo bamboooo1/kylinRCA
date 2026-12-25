@@ -192,6 +192,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     write_io_health(health, io_state);
     const auto io_health = health.str();
 
+    std::string report_json;
     std::ostringstream reports;
     reports << std::boolalpha << "{\"snapshot_id\":" << diagnosis_report.snapshot_id
             << ",\"queue_dropped\":" << progress.queue_dropped
@@ -206,7 +207,10 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     if (settings.enable_syscall) {
         reports << "{\"since_ns\":" << progress.started_ns << ",\"until_ns\":"
                 << progress.window_end_ns << ",\"processes\":";
-        write_syscall_stats(reports, syscall_totals);
+        // 累计表通常占报告的大部分。只用流格式化前后两段，避免 C++17 的 str() 复制整张表。
+        report_json = reports.str();
+        reports.str({});
+        append_syscall_stats(report_json, syscall_totals);
         reports << '}';
     } else {
         reports << "null";
@@ -237,6 +241,7 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     write_diagnoses_json(reports, diagnosis_report.window_diagnoses);
     reports << '}';
 
+    report_json += reports.str();
     return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory, io_health),
-            hotspots.str(), reports.str(), std::move(diagnosis_report), progress};
+            hotspots.str(), std::move(report_json), std::move(diagnosis_report), progress};
 }

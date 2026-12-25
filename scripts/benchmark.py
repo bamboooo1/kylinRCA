@@ -31,6 +31,7 @@ from validation_common import (MODULES, QueryLog, read_daemon_reports, require, 
 
 W6 = "0b3fbec93fcca2a5a4a0c70bdf4bdfb704f998a1"
 CASES = ("idle", *MODULES, "ipc")
+OVERRIDES = ("profile", "window_ms", "cpu_ms", "memory_ms", "queue_capacity")
 
 
 def digest(path):
@@ -112,7 +113,7 @@ def workload(args, directory, case):
                         command=[sys.executable, "-c", WORKLOAD, str(size), str(args.duration)])
             rules = directory / "memory.conf"
             if args.mode != "installed":
-                write_rules(rules, dict(sample_interval_ms=250, available_trigger_percent=trigger,
+                write_rules(rules, dict(available_trigger_percent=trigger,
                                         available_recovery_percent=recovery, oom_available_percent=0))
             yield ["--memory-config", str(rules)]
         elif module in check_ipc.EVENT_MODULES:
@@ -191,6 +192,48 @@ def installed_settings(directory, instance):
     return resources, profile, period
 
 
+def configure_candidate(args, directory, case, options, enabled, sock):
+    """只写指定的覆盖值，未指定的周期交给候选程序解析。保留原七场景的 Memory 专项采样周期。"""
+    common = {}
+    if args.window_ms is not None:
+        common["window_ms"] = args.window_ms
+    if args.queue_capacity is not None:
+        common["event_queue_capacity"] = args.queue_capacity
+    memory_ms = args.memory_ms
+    if memory_ms is None and case["name"] == "memory" and args.profile is None:
+        memory_ms = 250
+    for module, period in (("cpu", args.cpu_ms), ("memory", memory_ms)):
+        if period is None:
+            continue
+        path = directory / f"{module}.conf"
+        option = f"--{module}-config"
+        if option not in options:
+            options.extend([option, str(path)])
+        with path.open("a") as stream:
+            stream.write(f"sample_interval_ms={period}\n")
+    case.update(profile=args.profile or "full", resource_interval_ms=1000, memory_ms=memory_ms or 1000)
+    return write_case_config(directory / "daemon.conf", enabled, profile=case["profile"], **common,
+                             enable_resource_monitor="true", resource_interval_ms=1000, socket_path=sock,
+                             resource_output_path=directory / "resources.ndjson", log_level="debug")
+
+
+def check_effective(args, directory, case, status):
+    """用在线 CPU 周期、公共窗口、启动日志和内核回读核实实际配置，防止显式参数覆盖对照组。"""
+    embedded = case["profile"] == "embedded"
+    window = args.window_ms or (2000 if embedded else 1000)
+    capacity = args.queue_capacity or (4096 if embedded else 16384)
+    log = (directory / "daemon.log").read_text()
+    require(status["window_ms"] == window and status["cpu_sample_interval_ms"] == (args.cpu_ms or window),
+            "公共窗口或 CPU 采样周期不符")
+    require(f"profile={case['profile']} window_ms={window} sample_interval_ms={case['memory_ms']} "
+            f"event_queue_capacity={capacity} " in log, "启动日志中的预设、Memory 周期或队列容量不符")
+    case.update(cpu_ms=status["cpu_sample_interval_ms"], queue_capacity=capacity)
+    if status["modules"]["lock"]:
+        entries = 4096 if embedded else 16384
+        require(f"start_map requested={entries} actual={entries}" in log, "Lock 起点表容量与预设不符")
+        case["lock_start_map_entries"] = entries
+
+
 @contextmanager
 def target(args, directory, case, options, queries, enabled):
     """安装模式仅连接 systemd 的现有实例。独立模式用短 Socket 路径和私有配置，退出核对尾窗。"""
@@ -215,11 +258,7 @@ def target(args, directory, case, options, queries, enabled):
 
     with tempfile.TemporaryDirectory(prefix="krca74-", dir="/tmp") as temp:
         sock = Path(temp) / "daemon.sock"
-        resources = directory / "resources.ndjson"
-        expected = write_case_config(directory / "daemon.conf", enabled, profile="full", window_ms=1000,
-                                     enable_resource_monitor="true", resource_interval_ms=1000,
-                                     socket_path=sock, resource_output_path=resources, log_level="debug")
-        case.update(profile="full", resource_interval_ms=1000)
+        expected = configure_candidate(args, directory, case, options, enabled, sock)
         daemon = None
         try:
             daemon = start_daemon(args.build, directory, options=["--bpf-dir", str(args.build), *options],
@@ -230,9 +269,9 @@ def target(args, directory, case, options, queries, enabled):
             while True:
                 status = service.cli(sock, "status", queries, client=client, phase="startup")
                 check_ipc.check_status(status, None, {})
-                require(status["pid"] == daemon.pid and status["modules"] == expected and status["window_ms"] == 1000,
-                        "独立 daemon 身份、模块或窗口不符")
+                require(status["pid"] == daemon.pid and status["modules"] == expected, "独立 daemon 身份或模块不符")
                 if status["completed_windows"]:
+                    check_effective(args, directory, case, status)
                     break
                 require(time.monotonic() < deadline, "首窗超时")
                 time.sleep(.2)
@@ -244,7 +283,14 @@ def target(args, directory, case, options, queries, enabled):
             stop_monitor(daemon)
             cleanup.update(socket_removed=not sock.exists(), daemon_exit=daemon.returncode if daemon else None)
         require(daemon.returncode == 0 and cleanup["socket_removed"], "独立 daemon 退出异常")
-        check_shutdown_sequence(read_daemon_reports(directory / "diagnoses.ndjson"))
+        path = directory / "diagnoses.ndjson"
+        reports = read_daemon_reports(path)
+        check_shutdown_sequence(reports)
+        with path.open("rb") as stream:
+            sizes = [len(line) for line in stream]
+        case["report_bytes"] = dict(peak=max(sizes), final=sizes[-1], total=sum(sizes))
+        if case["name"] == "churn":
+            check_churn(case, reports)
 
 
 def read_frame(client, sock, queries, instance, phase):
@@ -368,8 +414,9 @@ def exercise(args, directory, case, capture):
         task.update(trigger_percent=float(rules.get("available_trigger_percent", 10)),
                     recovery_percent=float(rules.get("available_recovery_percent", 15)))
         baseline = case["before"]["memory"]
-        require(baseline["state"] == "ok" and baseline["sample"]["mem_available_percent"] >= task["recovery_percent"],
-                "Memory 基线低于恢复线或采样不可用")
+        available = baseline["sample"]["mem_available_percent"]
+        require(available >= task["recovery_percent"],
+                f"Memory 基线 {available:.3f}% 低于恢复线 {task['recovery_percent']:.3f}%")
     child = None
     task.update(started_ns=time.monotonic_ns(), started_utc=utc_now())
     if module == "lock":
@@ -440,6 +487,40 @@ def exercise(args, directory, case, capture):
     require("diagnosis" in case, f"{module} 未命中目标诊断，请检查归档配置、阈值和负载窗口")
 
 
+def run_churn(directory, case, duration):
+    """按单调时间均匀启动 256 个短进程，每次只保留一个子进程，失败和中断也保存已启动的 PID。"""
+    task = case["target"]
+    task.update(command=["/bin/true"], pids=[])
+    try:
+        for i in range(256):
+            deadline = task["started_ns"] + i * duration * NS // 256
+            time.sleep(max(0, deadline - time.monotonic_ns()) / NS)
+            child = subprocess.Popen(task["command"])
+            try:
+                task["pids"].append(child.pid)
+                require(child.wait(timeout=3) == 0, "短进程退出异常")
+            finally:
+                stop_monitor(child)
+        time.sleep(max(0, task["started_ns"] + duration * NS - time.monotonic_ns()) / NS)
+    finally:
+        task.update(stopped_ns=time.monotonic_ns(), stopped_utc=utc_now())
+        case["cleanup"]["child_reaped"] = True
+        save(directory / "target.json", task)
+
+
+def check_churn(case, reports):
+    """从停载后第一个完整覆盖恢复期的报告核对 PID 和累计调用，不跨越原有 60 秒清理期限。"""
+    task = case["target"]
+    report = next((r for r in reports if r["window_complete"] and r["window_start_ns"] >= task["stopped_ns"]), None)
+    require(report is not None, "短进程停载后未完成新窗")
+    pids = set(task["pids"])
+    counts = {p["pid"]: sum(s["count"] for s in p["syscalls"]) for p in report["syscall"]["processes"]
+              if p["pid"] in pids}
+    case["churn"] = dict(snapshot_id=report["snapshot_id"], observed=len(counts),
+                         missing=sorted(pids - counts.keys()), calls=sum(counts.values()))
+    require(len(counts) == len(task["pids"]) and all(counts.values()), "短进程累计统计不完整，见 churn")
+
+
 def measure(args, directory, case, client, sock, instance, queries):
     """按固定最小查询间隔采集，预热不计入主阶段。IPC 使用原有四命令压测和失败序号。"""
     module = case["name"]
@@ -464,6 +545,11 @@ def measure(args, directory, case, client, sock, instance, queries):
                 if module == "memory" and phase == "warmup":
                     require(not any(d["type"].startswith("MEMORY_") for d in frame["report"]["diagnoses"]),
                             "基线已存在内存告警")
+                    # 采样周期长于公共窗时，预热截止可能正落在无采样的窗口。等下一份有效读数，
+                    # 不复用更早快照，也不跳过真正的采集失败或低内存。
+                    if frame["status"]["memory"]["state"] == "waiting_for_sample":
+                        continue
+                    require(valid_sample(module, frame), "Memory 基线采样不可用")
                 return frame["status"]
         raise TimeoutError(f"{phase} 未取得推进后的同窗结果")
 
@@ -485,6 +571,8 @@ def measure(args, directory, case, client, sock, instance, queries):
             require(case["ipc"]["passed"], "IPC 查询失败，见 ipc/queries.jsonl")
             require(case["ipc"]["last_status"]["completed_windows"] >
                     case["ipc"]["first_status"]["completed_windows"], "IPC 压测期间窗口没有推进")
+        elif module == "churn":
+            run_churn(directory, case, args.duration)
         else:
             time.sleep(args.duration)
         task.update(stopped_ns=time.monotonic_ns(), stopped_utc=utc_now())
@@ -504,7 +592,7 @@ def resources(directory, case):
     require(rows, "本轮没有资源样本")
     task = case["target"]
     modules = case["instance"]["baseline"]["modules"]
-    main = case["name"] if case["name"] in ("idle", "ipc") else "load"
+    main = case["name"] if case["name"] in ("idle", "ipc", "churn") else "load"
     case["metrics"] = {}
     for name, start, end in (("warmup", case["warmup_ns"], task["started_ns"]),
                              (main, task["started_ns"], task["stopped_ns"]),
@@ -567,7 +655,12 @@ def parse_args():
     parser.add_argument("--target-sha", default=W6, help="完整候选提交，默认 #65 Pi 实测提交")
     parser.add_argument("--output", type=Path, required=True, help="仅接受全新目录")
     parser.add_argument("--socket", type=Path, help="安装版现有 Socket 的绝对路径")
-    parser.add_argument("--cases", nargs="+", choices=CASES, help="默认全部，smoke 默认 idle、ipc")
+    parser.add_argument("--cases", nargs="+", choices=(*CASES, "churn"), help="默认七场景，churn 为独立短进程专项")
+    parser.add_argument("--profile", choices=("full", "embedded"), help="独立测试使用实际预设，资源采样统一为 1 秒")
+    parser.add_argument("--window-ms", type=int, help="显式覆盖公共窗口")
+    parser.add_argument("--cpu-ms", type=int, help="显式覆盖 CPU 周期")
+    parser.add_argument("--memory-ms", type=int, help="显式覆盖 Memory 周期")
+    parser.add_argument("--queue-capacity", type=int, help="显式覆盖普通事件容量")
     parser.add_argument("--repeat", type=int, default=1, help="完整场景列表重复次数")
     parser.add_argument("--duration", type=int, default=8, help="空闲和持续负载秒数，锁为顺序短竞争")
     parser.add_argument("--warmup", type=int, default=3, help="首窗之后的预热秒数")
@@ -587,6 +680,15 @@ def parse_args():
     args.build = args.build.resolve()
     args.output = args.output.resolve()
     args.cases = args.cases or (["idle", "ipc"] if args.mode == "smoke" else list(CASES))
+    if args.mode == "installed" and any(getattr(args, key) is not None for key in OVERRIDES):
+        parser.error("安装模式不允许改写服务配置")
+    for key, low, high in (("cpu_ms", 1, 60000), ("memory_ms", 100, 60000),
+                           ("window_ms", 1, 60000), ("queue_capacity", 1, 65536)):
+        value = getattr(args, key)
+        if value is not None and not low <= value <= high:
+            parser.error(f"{key} 超出范围 {low}..{high}")
+    if "churn" in args.cases and (args.mode != "isolated" or args.duration > 30):
+        parser.error("短进程专项需使用 isolated 模式且时长不超过 30 秒")
     if args.mode == "smoke" and set(args.cases) - {"idle", "memory", "ipc"}:
         parser.error("免特权冒烟仅支持 idle、memory、ipc")
     if args.mode != "smoke" and os.geteuid() != 0:
@@ -630,7 +732,9 @@ def main():
         command = [sys.executable, "-B", str(Path(__file__).resolve()), "--mode", args.mode,
                    "--build", str(args.build), "--target-sha", args.target_sha, "--cases", *args.cases]
         for key in ("duration", "repeat", "warmup", "cooldown", "recovery", "timeout", "poll_ms",
-                    "ipc_rounds", "ipc_interval_ms", "memory_mib"):
+                    "ipc_rounds", "ipc_interval_ms", "memory_mib", *OVERRIDES):
+            if getattr(args, key) is None:
+                continue
             command.extend(["--" + key.replace("_", "-"), str(getattr(args, key))])
         if args.mode == "installed":
             command.extend(["--socket", str(args.socket)])
@@ -655,7 +759,7 @@ def main():
                         (clean and ("image" not in case["target"] or cleanup.get("image_removed")))):
                     return 1
         result["passed"] = all(c["outcome"] == "passed" for c in result["cases"])
-        result["complete"] = result["passed"] and args.mode != "smoke" and set(args.cases) == set(CASES)
+        result["complete"] = result["passed"] and args.mode != "smoke" and set(CASES) <= set(args.cases)
         if any(c["outcome"] == "failed" for c in result["cases"]):
             return 1
         return 0 if result["passed"] else 2

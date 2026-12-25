@@ -2,32 +2,60 @@
 #include "syscall/config.h"
 
 #include <algorithm>
+#include <charconv>
+#include <vector>
 #include <ostream>
 #include <tuple>
 
-void write_syscall_stats(std::ostream& out, const SyscallAnalyzer& analyzer)
+namespace {
+
+// 字段最多为 64 位整数，十进制连同负号至多 20 字节。直接转入栈缓冲，不分配临时字符串。
+template<class T>
+void append_number(std::string& out, T value)
 {
-    out << '[';
+    char digits[24];
+    const auto converted = std::to_chars(digits, digits + sizeof(digits), value);
+    out.append(digits, converted.ptr);
+}
+
+} // 命名空间结束
+
+// 只预估容量，不限制输出。PID 清理后按当前规模重新预估，不保留历史峰值或第二份累计表。
+void append_syscall_stats(std::string& out, const SyscallAnalyzer& analyzer)
+{
+    std::size_t calls = 0;
+    for (const auto& process : analyzer.stats())
+        calls += process.second.size();
+    out.reserve(out.size() + 32 * analyzer.process_count() + 112 * calls + 1024);
+    out += '[';
     bool first_process = true;
     for (const auto& [pid, syscall_map] : analyzer.stats()) {
-        if (!first_process)
-            out << ',';
+        if (!first_process) out += ',';
         first_process = false;
-        out << "{\"pid\":" << pid << ",\"syscalls\":[";
+        out += "{\"pid\":";
+        append_number(out, pid);
+        out += ",\"syscalls\":[";
         bool first_call = true;
         for (const auto& [id, stat] : syscall_map) {
-            if (!first_call)
-                out << ',';
+            if (!first_call) out += ',';
             first_call = false;
-            out << "{\"id\":" << id << ",\"name\":\"" << SyscallAnalyzer::syscall_name(id)
-                << "\",\"count\":" << stat.count
-                << ",\"avg_duration_ns\":" << (stat.count ? stat.total_duration_ns / stat.count : 0)
-                << ",\"max_duration_ns\":" << stat.max_duration_ns
-                << ",\"error_count\":" << stat.error_count << '}';
+            out += "{\"id\":";
+            append_number(out, id);
+            out += ",\"name\":\"";
+            out += SyscallAnalyzer::syscall_name(id);
+            out += "\",\"count\":";
+            append_number(out, stat.count);
+            out += ",\"avg_duration_ns\":";
+            append_number(out, stat.count ? stat.total_duration_ns / stat.count : 0);
+            out += ",\"max_duration_ns\":";
+            append_number(out, stat.max_duration_ns);
+            out += ",\"error_count\":";
+            append_number(out, stat.error_count);
+            out += '}';
         }
-        out << "]}";
+        out += "]}";
     }
-    out << ']';
+    out += ']';
 }
 
 void write_syscall_top(std::ostream& output, const SyscallAnalyzer& syscall_window, std::size_t limit)
@@ -37,19 +65,28 @@ void write_syscall_top(std::ostream& output, const SyscallAnalyzer& syscall_wind
         int64_t syscall_id;
         SyscallStats metrics;
     };
-    std::vector<SyscallHotspot> hotspots;
-    for (const auto& [pid, syscall_metrics] : syscall_window.stats())
-        for (const auto& [syscall_id, metrics] : syscall_metrics)
-            hotspots.push_back({pid, syscall_id, metrics});
-
-    // 累计耗时相同时按 PID 和调用编号排序，使同一窗口的热点顺序稳定。
-    std::sort(hotspots.begin(), hotspots.end(), [](const auto& left, const auto& right) {
+    // 最差的一项放在堆顶，遍历全窗只保留前 limit 项。相同耗时仍按 PID 和调用编号排序。
+    const auto better = [](const auto& left, const auto& right) {
         if (left.metrics.total_duration_ns != right.metrics.total_duration_ns)
             return left.metrics.total_duration_ns > right.metrics.total_duration_ns;
         return std::tie(left.pid, left.syscall_id) < std::tie(right.pid, right.syscall_id);
-    });
+    };
+    std::vector<SyscallHotspot> hotspots;
+    for (const auto& [pid, syscall_metrics] : syscall_window.stats()) {
+        for (const auto& [syscall_id, metrics] : syscall_metrics) {
+            SyscallHotspot entry{pid, syscall_id, metrics};
+            if (hotspots.size() == limit) {
+                if (!limit || !better(entry, hotspots.front())) continue;
+                std::pop_heap(hotspots.begin(), hotspots.end(), better);
+                hotspots.pop_back();
+            }
+            hotspots.push_back(entry);
+            std::push_heap(hotspots.begin(), hotspots.end(), better);
+        }
+    }
+    std::sort_heap(hotspots.begin(), hotspots.end(), better);
     output << '[';
-    for (std::size_t index = 0; index < std::min(limit, hotspots.size()); ++index) {
+    for (std::size_t index = 0; index < hotspots.size(); ++index) {
         const auto& entry = hotspots[index];
         if (index)
             output << ',';

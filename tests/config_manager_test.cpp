@@ -28,7 +28,7 @@ void rejects(const std::string& text, const std::string& expected)
     throw std::runtime_error("invalid config accepted: " + text);
 }
 
-// CTest 的 config_example 直接加载两个实际文件，并核对它们能启用预期的采集入口。
+// CTest 直接加载部署示例，确保显式字段不会意外覆盖预设。
 void check_examples(const std::filesystem::path& directory)
 {
     const auto common = kylinrca::ConfigManager::load((directory / "kylinrca.conf.example").string());
@@ -36,6 +36,12 @@ void check_examples(const std::filesystem::path& directory)
             common.socket_path == "/run/kylinrca/kylinrca.sock" && common.enable_syscall &&
             common.enable_cpu && common.enable_lock && common.enable_io && common.enable_memory,
             "bad common example");
+
+    const auto embedded = kylinrca::ConfigManager::load((directory / "embedded.conf.example").string());
+    require(embedded.embedded && embedded.window_ms == 2000 && embedded.event_queue_capacity == 4096 &&
+            embedded.enable_resource_monitor && embedded.resource_interval_ms == 10000 &&
+            embedded.enable_syscall && embedded.enable_cpu && embedded.enable_memory &&
+            embedded.enable_lock && embedded.enable_io, "bad embedded example");
 
     const auto memory = kylinrca::ConfigManager::load((directory / "memory-only.conf.example").string());
     require(memory.log_level == kylinrca::LogLevel::Info && memory.window_ms == 1000 &&
@@ -99,6 +105,10 @@ int main(int argc, char** argv)
                     "profile override");
         }
         rejects("profile=tiny", "profile");
+        std::istringstream explicit_window("profile=embedded\nwindow_ms=1000\nevent_queue_capacity=16384");
+        const auto overridden = ConfigManager::parse(explicit_window);
+        require(overridden.embedded && overridden.window_ms == 1000 && overridden.event_queue_capacity == 16384,
+                "explicit full values must override embedded defaults");
         rejects("profile=full\nprofile=embedded", "duplicate key");
         for (const auto* value : {"999", "60001", "1000ms", "4294967296"})
             rejects(std::string("resource_interval_ms=") + value, "resource_interval_ms");
