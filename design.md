@@ -153,7 +153,9 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
 ## CPU
 
 - **数据与指标。** `bpf/cpu.bpf.c` 从调度唤醒、切换和退出取得排队及运行片段，同时更新按线程累计的
-  runtime Map。`CpuUsageSampler` 读 `/proc/stat` 的系统累计 tick 和 `/proc/<pid>/task/<tid>/stat`
+  runtime Map。切入时只记录一次 running_since_ns，切出时按线程身份和出生时刻核对起点，
+  同一时段既生成片段也更新累计值。预留失败仍累计，首次切出没有起点时不推算。
+  `CpuUsageSampler` 读 `/proc/stat` 的系统累计 tick 和 `/proc/<pid>/task/<tid>/stat`
   的线程累计 tick。系统使用率是忙碌 tick 增量除以总 tick 增量，`idle+iowait` 计为空闲。
   线程使用率是运行 tick 增量除以 `CLK_TCK` 和该线程两次读取的时间间隔，进程使用率是各线程的和。
 - **公共窗口。** 采样间隔省略时跟随 `window_ms`。`CpuWindow` 按系统总 tick 增量加权，
@@ -236,6 +238,12 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
   生成 `SYSCALL_ERROR_BURST`，附调用编号和失败统计。参数由 [syscall.conf.example](config/syscall.conf.example) 配置。
 - **验证。** `syscall_analyzer` 检查累计与对象选择；`kylinrca_syscall_pid_test` 检查实际系统调用 ABI、
   线程身份和自过滤。`--suite pi-core` 核对真实 PID 事件及正式 CLI 查询，I/O 共存场景覆盖失败率告警恢复。
+
+## 内核资源核对
+
+daemon 在加载前按预设设置各模块的 Hash 和环容量，使用 Map FD 逐张回读后才挂载。
+Benchmark 可选 `--kernel-metrics` 通过本实例的程序和 Map ID 记录容量以及负载两端的每 CPU 计数。
+Syscall 将过滤、起点写入失败、正常上报、退出清理与环预留失败分列。详见[内核实测](docs/w7-bpf.md)。
 
 ## 测试与构建边界
 

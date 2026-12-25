@@ -89,6 +89,7 @@ def write_table(output, result):
     diagnoses = []
     ipc = []
     pipeline = []
+    kernel_rows = []
     for case in result["cases"]:
         name = case["directory"]
         for phase, stats in case.get("metrics", {}).items():
@@ -116,6 +117,16 @@ def write_table(output, result):
             pipeline.append(f"| {name} | {case['profile']} | {case['window_ms']}/{case['cpu_ms']}/{case['memory_ms']} "
                             f"| {case['queue_capacity']} | {case.get('lock_start_map_entries', '—')} "
                             f"| {peaks['queue']}/{peaks['pending']} | {displayed} | {case['report_bytes']['peak']} |")
+        kernel = case.get("kernel", {})
+        for module, stats in kernel.get("summary", {}).items():
+            sizes = [row.get("bytes_memlock") for row in kernel["maps"] if row["module"] == module]
+            memlock = sum(sizes) if sizes and None not in sizes else "—"
+            delta = stats["delta"]
+            rate = stats["emitted_per_sec"]
+            emitted = "—" if rate is None else f"{rate:.1f}"
+            updates = [v for key, v in delta.items() if key.endswith("update_fail")]
+            kernel_rows.append(f"| {name} | {module} | {memlock} | {emitted} | "
+                               f"{sum(updates) if updates else '—'} | {delta.get('ringbuf_drop', '—')} |")
         for command, stats in case.get("ipc", {}).get("commands", {}).items():
             ipc.append(f"| {name} | {command} | {stats['success']} | {stats['failed']} | "
                        f"{stats['p50_ms']:.3f} | {stats['p95_ms']:.3f} | {stats['p99_ms']:.3f} |")
@@ -123,6 +134,9 @@ def write_table(output, result):
         lines.extend(["", "| 场景 | 预设 | 窗口/CPU/Memory ms | 队列容量 | Lock Map | 队列/暂存峰值 "
                       "| 主阶段 Syscall 消费条/s | 最大报告字节 |",
                       "|---|---|---:|---:|---:|---:|---:|---:|", *pipeline])
+    if kernel_rows:
+        lines.extend(["", "| 场景 | 模块 | Map memlock 字节 | 主阶段上报条/s | 更新失败 | 环预留失败 |",
+                      "|---|---|---:|---:|---:|---:|", *kernel_rows])
     if diagnoses:
         lines.extend(["", "| 场景 | 诊断 | 目标 | 首次命中快照 | 触发 ms | 恢复 ms |",
                       "|---|---|---|---:|---:|---:|", *diagnoses])

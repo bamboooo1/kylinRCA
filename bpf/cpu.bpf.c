@@ -10,7 +10,6 @@ struct timestamp_value {
     __u64 birth_ns;
 };
 KYLINRCA_DECLARE_HASH_MAP(runnable_ts_map, __u32, struct timestamp_value, 16384);
-KYLINRCA_DECLARE_HASH_MAP(oncpu_start_map, __u32, struct timestamp_value, 16384);
 KYLINRCA_DECLARE_HASH_MAP(runtime_map, __u32, struct cpu_runtime_value, 16384);
 /* 任务释放时 thread_pid 可能已解除关联，保存带生命周期的可见 ID 用于回收。 */
 struct task_identity {
@@ -122,7 +121,10 @@ static __always_inline void emit_cpu_event(__u32 pid, __u32 tid, __u32 kind,
     bpf_ringbuf_submit(event, flags);
 }
 
-/* 每个线程的运行累计值独立于 RingBuffer，事件丢失不再丢失运行总量。 */
+/*
+ * sched_switch 对切入、切出各调用一次。切入把共同边界写入 runtime_map，切出复用同一起点
+ * 生成运行片段并累计时间。线程换代或首次未见切入时不推算片段，预留失败仍更新累计值。
+ */
 static __always_inline void runtime_switch(__u32 kernel_tid, __u32 pid, __u32 tid, __u64 birth,
                                            __u64 now, int entering)
 {
@@ -142,12 +144,16 @@ static __always_inline void runtime_switch(__u32 kernel_tid, __u32 pid, __u32 ti
     if (entering) {
         local.running_since_ns = now;
     } else if (local.running_since_ns) {
-        if (now >= local.running_since_ns)
-            local.completed_ns += now - local.running_since_ns;
-        else
+        if (now >= local.running_since_ns) {
+            __u64 elapsed = now - local.running_since_ns;
+            local.completed_ns += elapsed;
+            emit_cpu_event(pid, tid, CPU_EVENT_ONCPU_TIME, elapsed, now);
+        } else
             bad_timestamp(CPU_STAT_BAD_ONCPU_TIMESTAMP, tid,
                           local.running_since_ns, now);
         local.running_since_ns = 0;
+    } else {
+        inc_cpu_stat(CPU_STAT_ONCPU_MISS);
     }
     /*
      * 同一任务的切入/切出由调度路径串行化；用 Hash 整项替换发布快照。
@@ -198,19 +204,6 @@ int handle_sched_switch(struct bpf_raw_tracepoint_args *ctx)
     /* 同一次切换的起止边界一致；不将不同线程的处理耗时算成运行时间。 */
     __u64 now = bpf_ktime_get_ns();
     if (!ignored(pp, pt)) {
-        struct timestamp_value *found = bpf_map_lookup_elem(&oncpu_start_map, &pk);
-        if (found) {
-            struct timestamp_value start = *found;
-            if (start.birth_ns == pb) {
-                if (now >= start.time_ns)
-                    emit_cpu_event(pp, pt, CPU_EVENT_ONCPU_TIME, now - start.time_ns, now);
-                else
-                    bad_timestamp(CPU_STAT_BAD_ONCPU_TIMESTAMP, pt, start.time_ns, now);
-            }
-            bpf_map_delete_elem(&oncpu_start_map, &pk);
-        } else {
-            inc_cpu_stat(CPU_STAT_ONCPU_MISS);
-        }
         runtime_switch(pk, pp, pt, pb, now, 0);
         /* raw tracepoint 的 preempt 参数单独处理，不依赖格式化 prev_state 的位掩码。 */
         if (ctx->args[0] || ctx->args[3] == 0) {
@@ -242,9 +235,6 @@ int handle_sched_switch(struct bpf_raw_tracepoint_args *ctx)
         } else {
             inc_cpu_stat(CPU_STAT_WAKEUP_MISS);
         }
-        struct timestamp_value stamp = {.time_ns = now, .birth_ns = nb};
-        if (bpf_map_update_elem(&oncpu_start_map, &nk, &stamp, BPF_ANY) < 0)
-            inc_cpu_stat(CPU_STAT_ONCPU_UPDATE_FAIL);
         runtime_switch(nk, np, nt, nb, now, 1);
     }
     return 0;
@@ -260,9 +250,6 @@ int handle_sched_free(struct bpf_raw_tracepoint_args *ctx)
     struct timestamp_value *stamp = bpf_map_lookup_elem(&runnable_ts_map, &key);
     if (stamp && stamp->birth_ns == birth)
         bpf_map_delete_elem(&runnable_ts_map, &key);
-    stamp = bpf_map_lookup_elem(&oncpu_start_map, &key);
-    if (stamp && stamp->birth_ns == birth)
-        bpf_map_delete_elem(&oncpu_start_map, &key);
     struct task_identity *found = bpf_map_lookup_elem(&task_ids, &key);
     if (found) {
         struct task_identity id = *found;

@@ -5,11 +5,13 @@
 #include <cerrno>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 
 // daemon 和原始事件专项传入模块名、对象路径及配置回调。依次打开、加载、配置和挂载，
 // 任一步失败都记录实际使用的文件并返回 false，已取得的资源随探针对象释放。
 bool BpfProbe::start(const char* name, const char* path, const std::function<bool(bpf_object*)>& configure,
-                     RingBufferConsumer& consumer, kylinrca::Logger& runtime_log, MapCapacity capacity)
+                     RingBufferConsumer& consumer, kylinrca::Logger& runtime_log,
+                     std::initializer_list<MapCapacity> capacities)
 {
     using Status = CapabilityStatus;
     const auto fail = [&](Status status, const char* stage, int error, const std::string& message) {
@@ -25,20 +27,24 @@ bool BpfProbe::start(const char* name, const char* path, const std::function<boo
     if (const int error = libbpf_get_error(opened))
         return fail(Status::ObjectError, "open", error, "Cannot open BPF object");
     object_.reset(opened);
-    bpf_map* map = nullptr;
-    std::string request;
-    if (capacity.name) {
-        request = std::string(capacity.name) + " requested=" + std::to_string(capacity.entries);
-        map = bpf_object__find_map_by_name(object(), capacity.name);
+    for (const auto& capacity : capacities) {
+        const auto request = std::string(capacity.name) + " requested=" + std::to_string(capacity.entries);
+        auto* map = bpf_object__find_map_by_name(object(), capacity.name);
         if (!map)
             return fail(Status::ObjectError, "map_lookup", -ENOENT, "Cannot find " + request);
+        // libbpf 可能自动上调不合法的环大小，不能将这种取整当作配置生效。
+        const auto n = capacity.entries;
+        if (!n || (bpf_map__type(map) == BPF_MAP_TYPE_RINGBUF &&
+                   ((n & (n - 1)) || n % getpagesize())))
+            return fail(Status::ObjectError, "map_resize", -EINVAL, "Invalid capacity " + request);
         if (const int error = bpf_map__set_max_entries(map, capacity.entries))
             return fail(Status::Unknown, "map_resize", error, "Cannot set " + request);
     }
     if (const int error = bpf_object__load(object()))
-        return fail(Status::LoadFailed, "load", error,
-                    request.empty() ? "Cannot load BPF object" : "Cannot load BPF object " + request);
-    if (map) {
+        return fail(Status::LoadFailed, "load", error, "Cannot load BPF object");
+    for (const auto& capacity : capacities) {
+        const auto request = std::string(capacity.name) + " requested=" + std::to_string(capacity.entries);
+        auto* map = bpf_object__find_map_by_name(object(), capacity.name);
         // libbpf 对象仍保存请求值，必须通过加载后的 FD 获取内核实际创建的条目数。
         bpf_map_info info{};
         __u32 size = sizeof(info);

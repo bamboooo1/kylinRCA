@@ -78,9 +78,11 @@ embedded 将公共窗口设为 2000 ms、资源周期设为 10000 ms，Lock 起�
 报告以纳秒输出 `report.data.lock.thresholds`。
 
 本版仅 Lock 开放按 PID 采集过滤。Memory 反映系统压力，I/O 按设备汇总，CPU 和 Syscall 的进程统计不受该参数限制。
-只允许调整 Lock 起点表。打开对象后、加载前设置容量，加载后读取内核 Map FD 核实，失败时在挂载该探针前退出 1。
+用户可单独覆盖 Lock 起点表。打开对象后、加载前设置容量，加载后读取内核 Map FD 核实，失败时在挂载该探针前退出 1。
 查看 info 日志中的 `start_map requested=… actual=…`，在报告中核对 `lock.processes[].pid`。
-固定配置表、统计表及 RingBuffer 不随预设改变。容量过小可能增加丢失起点的风险。
+固定配置表和统计表不随预设改变。Syscall 起点、CPU 的 runnable_ts_map、runtime_map、task_ids 以及 I/O 的 io_starts 在 full 各为 16384 条，embedded 各为 4096 条。
+full 每个环 256 KiB。embedded 中 Syscall、CPU、Lock、I/O 分别为 512、256、128、128 KiB。
+容量不足会产生更新失败或环预留失败，使用 [内核资源专项](w7-bpf.md) 核对。
 
 ## I/O
 

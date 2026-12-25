@@ -64,13 +64,14 @@ bpf_link* __wrap_bpf_program__attach(const bpf_program* program)
 }
 
 // 每轮建立与 daemon 相同的对象生命周期。返回错误副本，调用方可在资源销毁后检查结果。
-static ModuleCapability start_syscall(const char* path)
+static ModuleCapability start_syscall(const char* path,
+                                      std::initializer_list<BpfProbe::MapCapacity> capacities = {})
 {
     EventQueue queue(0);
     BpfProbe probe;
     RingBufferConsumer consumer(queue);
     kylinrca::Logger log;
-    const bool ok = probe.start("syscall", path, configure_syscall_namespace, consumer, log);
+    const bool ok = probe.start("syscall", path, configure_syscall_namespace, consumer, log, capacities);
     assert(ok == (probe.result().status == Status::Attached));
     return probe.result();
 }
@@ -93,7 +94,8 @@ static void check_live()
         assert(failed.status == Status::AttachFailed && failed.error == -EIO && attach_count == 2);
         assert(failed.reason.find("section=") != std::string::npos);
         assert(fd_count() == before);
-        assert(start_syscall(KYLINRCA_SYSCALL_BPF_OBJECT).status == Status::Attached);
+        assert(start_syscall(KYLINRCA_SYSCALL_BPF_OBJECT,
+                             {{"start_map", 4096}, {"events", 131072}}).status == Status::Attached);
         assert(fd_count() == before);
     }
 }
@@ -122,6 +124,14 @@ static void check_controlled()
     assert(absent.status == Status::Unsupported && absent.stage == "tracepoint");
     const auto mismatch = KernelCapabilities{}.check("io");
     assert(mismatch.status == Status::Unsupported && mismatch.reason.find("block_rq_issue") != std::string::npos);
+    // 第二张表失败也要释放第一张表所属对象，且非法环大小不能被 libbpf 取整后继续加载。
+    const auto before = fd_count();
+    for (unsigned size : {0u, 1u, 12288u}) {
+        const auto invalid = start_syscall(KYLINRCA_SYSCALL_BPF_OBJECT, {{"start_map", 4096}, {"events", size}});
+        assert(invalid.stage == "map_resize" && invalid.error == -EINVAL);
+        assert(fd_count() == before);
+    }
+    assert(start_syscall(KYLINRCA_SYSCALL_BPF_OBJECT, {{"absent", 1}}).stage == "map_lookup");
     const auto bad = start_syscall("/dev/null");
     assert(bad.status == Status::ObjectError && bad.stage == "open" && bad.error != 0);
     const auto failed = start_syscall(KYLINRCA_SYSCALL_BPF_OBJECT);

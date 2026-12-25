@@ -187,10 +187,61 @@ bool check_exit_cleanup(bpf_object* object, uint32_t worker_tid, uint32_t child_
     return errno == ENOENT;
 }
 
+// --burst 专项模拟主线程忙于采样。先连续执行 6000 次调用，再解除挂载并排空。
+// 分开核对目标调用和全机预留失败，不能拿后台进程的记录补足本线程的缺口。
+static bool burst(bool embedded)
+{
+    EventQueue queue(0);
+    BpfProbe probe;
+    RingBufferConsumer consumer(queue);
+    kylinrca::Logger log;
+    const auto pid = getpid();
+    const auto configure = [](bpf_object* object) {
+        return configure_syscall_namespace(object) && configure_tracer_pid(object, 0);
+    };
+    if (!probe.start("syscall", KYLINRCA_SYSCALL_BPF_OBJECT, configure, consumer, log,
+                     {{"events", syscall_ring_bytes(embedded)}}))
+        return false;
+    constexpr int calls = 6000;
+    const auto start = now_ns();
+    for (int i = 0; i < calls; ++i)
+        syscall(SYS_getpid);
+    const auto end = now_ns();
+    probe.detach();
+    if (consumer.drain() < 0 || consumer.rejected())
+        return false;
+    int matched = 0;
+    while (auto message = queue.try_pop()) {
+        const auto& event = std::get<syscall_event>(*message);
+        if (event.header.pid == static_cast<uint32_t>(pid) && event.header.tid == event.header.pid &&
+            event.syscall_id == SYS_getpid && event.ret == pid &&
+            event.header.timestamp_ns >= start && event.header.timestamp_ns <= end)
+            ++matched;
+    }
+    const int cpus = libbpf_num_possible_cpus();
+    if (cpus <= 0)
+        return false;
+    std::vector<__u64> drops(cpus);
+    const __u32 key = SYSCALL_STAT_RINGBUF_DROP;
+    const int fd = bpf_object__find_map_fd_by_name(probe.object(), "syscall_stats");
+    if (bpf_map_lookup_elem(fd, &key, drops.data()))
+        return false;
+    __u64 total = 0;
+    for (auto n : drops)
+        total += n;
+    std::cout << "ring_bytes=" << syscall_ring_bytes(embedded) << " matched=" << matched
+              << " calls=" << calls << " ringbuf_drop=" << total << '\n';
+    // 对照组故意不消费，验证饱和时确实计入损失。扩大后的环必须完整接收目标调用。
+    return embedded ? matched == calls && total == 0 :
+                      matched > 0 && matched < calls && total >= static_cast<unsigned>(calls - matched);
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--burst") == 0)
+        return burst(false) && burst(true) ? 0 : 1;
     if (argc > 2 || (argc == 2 && std::strcmp(argv[1], "--help") == 0)) {
-        std::cout << "Usage: " << argv[0] << " [syscall.bpf.o]\nRequires BPF privileges.\n";
+        std::cout << "Usage: " << argv[0] << " [syscall.bpf.o | --burst]\nRequires BPF privileges.\n";
         return argc == 2 ? 0 : 1;
     }
     const char* path = argc == 2 ? argv[1] : KYLINRCA_SYSCALL_BPF_OBJECT;

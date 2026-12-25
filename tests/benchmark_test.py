@@ -29,6 +29,31 @@ def sample(i):
 
 
 class MetricsTest(unittest.TestCase):
+    def test_kernel_ownership(self):
+        """本进程多个程序共用一张表，同名外部程序不得混入。"""
+        programs = [dict(id=i, name="handle_sched_switch", map_ids=[10 if i < 3 else 11])
+                    for i in (1, 2, 3)]
+        maps = [dict(id=i, name="events") for i in (10, 11)]
+        owned = bench.kernel_metrics.owned_maps([1, 2], programs, maps)
+        self.assertEqual(owned["maps"], [dict(id=10, name="events", module="cpu")])
+        with self.assertRaises(ValueError):
+            bench.kernel_metrics.owned_maps([1, 2], programs, maps[1:])
+
+    def test_kernel_delta(self):
+        """分开统计上报和损失，无表的旧版本不能记成零。"""
+        first = dict(begin_ns=NS, modules=dict(syscall={}, lock=dict(wait_exit=10, ringbuf_drop=2,
+                                                                      bad_timestamp=0)))
+        last = deepcopy(first)
+        last["begin_ns"] += 2 * NS
+        last["modules"]["lock"].update(wait_exit=18, ringbuf_drop=3, bad_timestamp=1)
+        result = bench.kernel_metrics.summarize(dict(first=first, last=last))
+        self.assertEqual(result["lock"]["emitted_per_sec"], 3)
+        self.assertIsNone(result["syscall"]["emitted_per_sec"])
+        last["modules"]["lock"]["ringbuf_drop"] = 1
+        with self.assertRaises(ValueError):
+            bench.kernel_metrics.summarize(dict(first=first, last=last))
+
+
     def test_time_domains(self):
         rows = [sample(i) for i in range(5)]
         check_samples(rows, rows[0])
@@ -124,7 +149,7 @@ class ScenarioTest(unittest.TestCase):
         status = dict(window_ms=2000, cpu_sample_interval_ms=1000, modules={"lock": True})
         (self.root / "daemon.log").write_text("profile=embedded window_ms=2000 sample_interval_ms=500 "
                                               "event_queue_capacity=2048 resource_interval_ms=1000\n"
-                                              "start_map requested=4096 actual=4096\n")
+                                              "[lock] start_map requested=4096 actual=4096\n")
         bench.check_effective(self.args, self.root, case, status)
         status["window_ms"] = 1000
         with self.assertRaises(ValueError):
