@@ -7,9 +7,10 @@
 #include <cstddef>
 #include <iosfwd>
 #include <optional>
+#include <string>
 
-// 供 daemon 和独立采集工具输出分析器累计的 PID 和调用统计。
-void write_syscall_stats(std::ostream& output, const SyscallAnalyzer& analyzer);
+// 向正在组装的 JSON 末尾追加全部累计统计，调用方保留已有前缀并负责后续模块。
+void append_syscall_stats(std::string& output, const SyscallAnalyzer& analyzer);
 
 // daemon 生成 top 时调用，将最近结算窗口中累计耗时最长的最多 limit 项写为 JSON 数组。
 void write_syscall_top(std::ostream& output, const SyscallAnalyzer& syscall_window, std::size_t limit);

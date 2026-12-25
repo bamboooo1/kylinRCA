@@ -59,10 +59,10 @@ void check_queue()
     schedule.header.version = KYLINRCA_EVENT_VERSION;
     require(!queue.push_record(&schedule, sizeof(schedule) - 1));
 
-    std::vector<QueuedEvent> messages;
+    std::vector<QueuedEvent> messages, batch;
     std::thread worker([&] {
-        while (auto message = queue.wait_pop())
-            messages.push_back(std::move(*message));
+        while (queue.wait_batch(batch))
+            for (auto& message : batch) messages.push_back(std::move(message));
     });
     const bool accepted = queue.push_record(&syscall, sizeof(syscall)) &&
         queue.push_record(&schedule, sizeof(schedule)) &&
@@ -78,12 +78,12 @@ void check_queue()
         require(messages[index].index() == index);
     require(std::get<syscall_event>(messages[0]).header.tid == 43);
     require(std::get<kylinrca_io_event>(messages[3]).bytes == 4096);
-    require(std::get<AnalysisTick>(messages[4]).timestamp_ns == 5);
-    require(!queue.wait_pop());
+    require(std::get<TickPtr>(messages[4])->timestamp_ns == 5);
+    require(!queue.wait_batch(batch));
 
     EventQueue idle_queue;
     bool woke_without_message = false;
-    std::thread waiting([&] { woke_without_message = !idle_queue.wait_pop(); });
+    std::thread waiting([&] { woke_without_message = !idle_queue.wait_batch(batch); });
     idle_queue.close();
     waiting.join();
     require(woke_without_message);
@@ -105,13 +105,31 @@ void check_queue_overload()
     require(full.enqueued == 2 && full.dequeued == 0 && full.dropped == 1);
     queue.close();
     require(!queue.push(io));
-    require(std::get<kylinrca_io_event>(queue.wait_pop().value()).header.timestamp_ns == second_ns + 1);
-    require(std::get<AnalysisTick>(queue.wait_pop().value()).queue_dropped == 0);
-    require(std::get<kylinrca_io_event>(queue.wait_pop().value()).header.timestamp_ns == 2 * second_ns + 1);
-    const auto last = std::get<AnalysisTick>(queue.wait_pop().value());
-    require(last.final && last.queue_dropped == 1 && !queue.wait_pop());
+    std::vector<QueuedEvent> batch;
+    require(queue.wait_batch(batch) && batch.size() == 2);
+    require(std::get<kylinrca_io_event>(batch[0]).header.timestamp_ns == second_ns + 1);
+    require(std::get<TickPtr>(batch[1])->queue_dropped == 0);
+    require(queue.stats().depth == 2 && queue.stats().ticks == 1);
+    require(queue.wait_batch(batch) && batch.size() == 2);
+    require(std::get<kylinrca_io_event>(batch[0]).header.timestamp_ns == 2 * second_ns + 1);
+    const auto& last = *std::get<TickPtr>(batch[1]);
+    require(last.final && last.queue_dropped == 1);
+    require(!queue.wait_batch(batch));
     const auto empty = queue.stats();
     require(!empty.depth && !empty.ticks && empty.dequeued == 2 && empty.peak_depth == 4);
+
+    // 一批装不下时只移出上限条目，剩下的普通事件和尾窗仍保持原始顺序。
+    EventQueue burst(EventQueue::batch_limit + 1);
+    for (unsigned i = 0; i <= EventQueue::batch_limit; ++i)
+        require(burst.push(make_io_event(second_ns + i)));
+    require(burst.push(AnalysisTick{2 * second_ns, {}, {}, true}));
+    burst.close();
+    require(burst.wait_batch(batch) && batch.size() == EventQueue::batch_limit);
+    for (unsigned i = 0; i < batch.size(); ++i)
+        require(std::get<kylinrca_io_event>(batch[i]).header.timestamp_ns == second_ns + i);
+    require(burst.stats().depth == 2 && burst.stats().dequeued == EventQueue::batch_limit);
+    require(burst.wait_batch(batch) && batch.size() == 2 && std::get<TickPtr>(batch.back())->final);
+    require(!burst.wait_batch(batch));
 
     // 用九条普通 tick 覆盖生产者等待、消费者归还槽位以及关闭后排空。
     EventQueue ticks(1);
@@ -122,8 +140,10 @@ void check_queue_overload()
         ticks.close();
     });
     std::vector<uint64_t> times;
-    while (auto item = ticks.wait_pop())
-        times.push_back(std::get<AnalysisTick>(*item).timestamp_ns);
+    while (ticks.wait_batch(batch)) {
+        require(batch.size() == 1);
+        times.push_back(std::get<TickPtr>(batch.front())->timestamp_ns);
+    }
     producer.join();
     require(times.size() == 9 && ticks.stats().peak_depth == 8);
     for (unsigned i = 0; i < times.size(); ++i) require(times[i] == i + 1);

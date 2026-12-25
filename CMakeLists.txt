@@ -215,6 +215,8 @@ set_tests_properties(mutex_contention_workload mutex_uncontended_workload PROPER
 
 # 合成事件回归使用正式 worker 和 Socket。Python 可用时另核对真实客户端及验收脚本的判定。
 add_executable(kylinrca_daemon_fixture tests/daemon_fixture.cpp)
+add_executable(kylinrca_pipeline_benchmark EXCLUDE_FROM_ALL tests/pipeline_benchmark.cpp)
+target_link_libraries(kylinrca_pipeline_benchmark PRIVATE kylinrca_daemon_analysis)
 target_link_libraries(kylinrca_daemon_fixture PRIVATE
     kylinrca_socket kylinrca_cpu_analysis kylinrca_lock_analysis kylinrca_io_analysis)
 if(Python3_Interpreter_FOUND)

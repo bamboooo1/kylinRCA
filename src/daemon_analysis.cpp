@@ -207,19 +207,20 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
         progress.window_diagnoses.clear();
     };
 
-    while (auto message = queue.wait_pop()) {
-        if (const auto* call = std::get_if<syscall_event>(&*message)) {
+    // worker 仍逐条按 FIFO 分发，封窗和发布完全在队列锁外执行。
+    const auto dispatch = [&](QueuedEvent& message) {
+        if (const auto* call = std::get_if<syscall_event>(&message)) {
             route(*call);
-        } else if (const auto* schedule = std::get_if<cpu_event>(&*message)) {
+        } else if (const auto* schedule = std::get_if<cpu_event>(&message)) {
             // 调度证据按 CPU 两次真实读数的时间差关联，保留采样区间外尚未消费的事件。
             cpu_analysis.process(*schedule);
             ++progress.cpu_events;
-        } else if (const auto* wait = std::get_if<kylinrca_lock_event>(&*message)) {
+        } else if (const auto* wait = std::get_if<kylinrca_lock_event>(&message)) {
             route(*wait);
-        } else if (const auto* io = std::get_if<kylinrca_io_event>(&*message)) {
+        } else if (const auto* io = std::get_if<kylinrca_io_event>(&message)) {
             route(*io);
         } else {
-            auto& tick = std::get<AnalysisTick>(*message);
+            auto& tick = *std::get<TickPtr>(message);
             if (tick.cpu && !tick.cpu_due_ns) tick.cpu_due_ns = tick.cpu->timestamp_ns;
             if (tick.memory && !tick.memory_due_ns) tick.memory_due_ns = tick.memory->timestamp_ns;
             progress.queue_dropped = tick.queue_dropped;
@@ -262,5 +263,10 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             if (tick.final && !progress.final)
                 publish(final_end, false, true, tick.io);
         }
-    }
+    };
+
+    std::vector<QueuedEvent> batch;
+    while (queue.wait_batch(batch))
+        for (auto& message : batch)
+            dispatch(message);
 }

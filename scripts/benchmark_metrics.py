@@ -88,6 +88,7 @@ def write_table(output, result):
              "|---|---|---|---:|---:|---:|---:|---:|"]
     diagnoses = []
     ipc = []
+    pipeline = []
     for case in result["cases"]:
         name = case["directory"]
         for phase, stats in case.get("metrics", {}).items():
@@ -107,9 +108,21 @@ def write_table(output, result):
             delay = "—" if recovery is None else f"{recovery:.1f}"
             diagnoses.append(f"| {name} | {alert['type']} | {alert['target']} | {case['diagnosis_snapshot']} | "
                              f"{case['trigger_ms']:.1f} | {delay} |")
+        if "report_bytes" in case and "instance_peaks" in case:
+            main = case["metrics"].get("load", case["metrics"].get(case["name"]))
+            rate = main["events_per_sec"].get("syscall", {}).get("mean")
+            displayed = "—" if rate is None else f"{rate:.1f}"
+            peaks = case["instance_peaks"]
+            pipeline.append(f"| {name} | {case['profile']} | {case['window_ms']}/{case['cpu_ms']}/{case['memory_ms']} "
+                            f"| {case['queue_capacity']} | {case.get('lock_start_map_entries', '—')} "
+                            f"| {peaks['queue']}/{peaks['pending']} | {displayed} | {case['report_bytes']['peak']} |")
         for command, stats in case.get("ipc", {}).get("commands", {}).items():
             ipc.append(f"| {name} | {command} | {stats['success']} | {stats['failed']} | "
                        f"{stats['p50_ms']:.3f} | {stats['p95_ms']:.3f} | {stats['p99_ms']:.3f} |")
+    if pipeline:
+        lines.extend(["", "| 场景 | 预设 | 窗口/CPU/Memory ms | 队列容量 | Lock Map | 队列/暂存峰值 "
+                      "| 主阶段 Syscall 消费条/s | 最大报告字节 |",
+                      "|---|---|---:|---:|---:|---:|---:|---:|", *pipeline])
     if diagnoses:
         lines.extend(["", "| 场景 | 诊断 | 目标 | 首次命中快照 | 触发 ms | 恢复 ms |",
                       "|---|---|---|---:|---:|---:|", *diagnoses])

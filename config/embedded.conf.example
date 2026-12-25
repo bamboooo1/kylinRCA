@@ -1,0 +1,14 @@
+# 完整构建的五模块部署配置。仅设置预设，避免显式 1000 ms 覆盖 2000 ms 公共窗口。
+# 未指定模块采样周期时，CPU 跟随窗口，Memory 每 1000 ms 采样。
+# 普通事件容量与 Lock 起点表容量各为 4096，后者可由 lock.conf 单独覆盖。
+profile=embedded
+log_level=info
+socket_path=/run/kylinrca/kylinrca.sock
+enable_syscall=true
+enable_cpu=true
+enable_memory=true
+enable_lock=true
+enable_io=true
+# 安装版由服务管理器准备日志目录，资源监控开启后默认每 10000 ms 追加一条记录。
+enable_resource_monitor=true
+resource_output_path=/var/log/kylinrca/resources.ndjson

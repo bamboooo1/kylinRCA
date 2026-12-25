@@ -85,6 +85,7 @@ class ScenarioTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.args = SimpleNamespace(build=BUILD, mode="smoke", service_identity=None, duration=3, recovery=8,
+                                    profile=None, window_ms=None, memory_ms=None, cpu_ms=None, queue_capacity=None,
                                     timeout=15, cooldown=1, warmup=1, poll_ms=250, ipc_rounds=32,
                                     ipc_interval_ms=100, socket=self.root / "s", io_mib=32)
 
@@ -103,6 +104,42 @@ class ScenarioTest(unittest.TestCase):
         rows[-1] = sample(4)
         path.write_text("\n".join(map(json.dumps, rows)))
         bench.resources(self.root, case)
+
+    def test_profile_overrides(self):
+        self.args.profile = "embedded"
+        self.args.cpu_ms = 1000
+        self.args.memory_ms = 500
+        self.args.queue_capacity = 2048
+        rules = self.root / "cpu.conf"
+        rules.write_text("alert_consecutive_samples=1\n")
+        options = ["--cpu-config", str(rules)]
+        case = dict(name="cpu")
+        bench.configure_candidate(self.args, self.root, case, options, bench.MODULES, self.args.socket)
+        config = bench.read_settings(self.root / "daemon.conf")
+        self.assertNotIn("window_ms", config)
+        self.assertEqual(config["event_queue_capacity"], "2048")
+        self.assertEqual(options.count("--cpu-config"), 1)
+        self.assertEqual(bench.read_settings(rules), dict(alert_consecutive_samples="1", sample_interval_ms="1000"))
+        self.assertEqual(bench.read_settings(self.root / "memory.conf")["sample_interval_ms"], "500")
+        status = dict(window_ms=2000, cpu_sample_interval_ms=1000, modules={"lock": True})
+        (self.root / "daemon.log").write_text("profile=embedded window_ms=2000 sample_interval_ms=500 "
+                                              "event_queue_capacity=2048 resource_interval_ms=1000\n"
+                                              "start_map requested=4096 actual=4096\n")
+        bench.check_effective(self.args, self.root, case, status)
+        status["window_ms"] = 1000
+        with self.assertRaises(ValueError):
+            bench.check_effective(self.args, self.root, case, status)
+
+    def test_churn_requires_every_process(self):
+        case = dict(target=dict(pids=[10, 20], stopped_ns=90))
+        processes = [dict(pid=10, syscalls=[dict(count=3)])]
+        report = dict(snapshot_id=2, window_complete=True, window_start_ns=100, syscall=dict(processes=processes))
+        with self.assertRaises(ValueError):
+            bench.check_churn(case, [report])
+        self.assertEqual(case["churn"]["missing"], [20])
+        processes.append(dict(pid=20, syscalls=[dict(count=5)]))
+        bench.check_churn(case, [report])
+        self.assertEqual(case["churn"]["calls"], 8)
 
     def test_installed_only_appends(self):
         path = self.root / "old.ndjson"
@@ -158,6 +195,23 @@ class ScenarioTest(unittest.TestCase):
         self.assertFalse(bench.recovered(case, frame))
         frame["report"]["diagnoses"].clear()
         self.assertTrue(bench.recovered(case, frame))
+
+    def test_memory_warmup_between_samples(self):
+        # 500 ms 公共窗、1000 ms 采样，预热结束落在第七窗，必须用第八窗的有效基线。
+        self.args.warmup = self.args.poll_ms = 0
+        initial = dict(modules={"memory": True}, window_ms=500, completed_windows=1)
+        empty = dict(completed_windows=7, memory=dict(state="waiting_for_sample", sample=None))
+        ready = dict(completed_windows=8, memory=dict(state="ok", sample=dict(mem_available_percent=69)))
+        case = dict(name="memory", target={})
+        frames = [dict(status=s, report=dict(diagnoses=[])) for s in (empty, ready)]
+        with patch.object(bench, "read_frame", side_effect=frames), \
+                patch.object(bench, "exercise", side_effect=StopIteration), self.assertRaises(StopIteration):
+            bench.measure(self.args, self.root, case, None, None, dict(baseline=initial), None)
+        self.assertIs(case["before"], ready)
+        empty["memory"]["state"] = "unavailable"
+        with patch.object(bench, "read_frame", return_value=frames[0]), \
+                self.assertRaisesRegex(ValueError, "基线采样不可用"):
+            bench.measure(self.args, self.root, case, None, None, dict(baseline=initial), None)
 
     def test_no_false_memory_recovery(self):
         case = dict(name="memory", target=dict(stopped_ns=200, recovery_percent=35))

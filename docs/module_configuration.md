@@ -33,6 +33,8 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 先选预设，再应用显式字段，文件行序和命令行选项顺序均不影响覆盖。省略 profile 保留原行为。
 embedded 将公共窗口设为 2000 ms、资源周期设为 10000 ms，Lock 起点表和普通事件队列分别设为 4096 条。
 正式配置已有的 `window_ms=1000` 仍会生效，验证预设时需要注释该行。
+也可直接使用[五模块 embedded 示例](../config/embedded.conf.example)，该文件不覆盖窗口、队列及资源周期。
+同时检查 CPU 模块是否指定了独立周期、Lock 模块是否指定了 Map 容量。详见[部署与对照](w7-embedded.md)。
 升级注意：旧配置省略 enable_memory 时，Memory 从默认关闭变为开启，会定期扫描 procfs。显式写 enable_memory=false 仍关闭。安装器保留已有配置，旧示例中的 false 不会自动改为 true。
 
 公共窗口看 `status.data.completed_windows`。Memory 独立采样时不额外发布快照，
