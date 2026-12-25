@@ -103,6 +103,12 @@ I/O 用 fio 的实际写入字节除以作业写入耗时计算平均吞吐，�
 在 `target.json` 保留 `write_bytes`、`runtime_ms`、`write_mib_per_sec` 和 `target_mib_per_sec`。
 旧版工具产生的 I/O 数据需检查 fio 日志，若实际时长、范围、深度或吞吐与计划不符，应重新采集。
 
+## 可选内核计数
+
+在 isolated 或 installed 模式追加 `--kernel-metrics`，需要 bpftool 及 libbpf 动态库。
+每场的 kernel 字段记录归属、容量、计数端点和差值，summary.md 单列内核上报与损失。
+旧探针缺少 Syscall 计数时留空，不能用窗口消费速率代替。见[内核资源与事件核对](w7-bpf.md)。
+
 ## 交接字段
 
 | 路径 | 复核内容 |
