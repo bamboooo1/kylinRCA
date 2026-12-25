@@ -631,13 +631,18 @@ class DaemonQueryTest(unittest.TestCase):
                         self.assertTrue(connection.recv(1))
                 self.assertEqual(self.query("status")["data"]["pid"], self.server_process.pid)
 
+    def test_formatted_report(self):
+        """查询含排版换行的快照，线协议只留末尾 LF，字符串里的转义换行应原样保留。"""
+        self.publish("formatted")
+        self.assertEqual(self.query("report")["data"], {"payload": "a\nb"})
+
     def test_large_response(self):
         """正常读取时，原始连接和正式客户端都要收到完整的 8 MiB 报告。"""
         self.publish("large")
         with self.connect_client() as connection:
             connection.sendall(b"report\n")
             response = self.receive_response(connection)
-            self.assertEqual(len(response["data"]["payload"]), 8 * 1024 * 1024)
+            self.assertEqual(response["data"]["payload"], "x" * (8 * 1024 * 1024))
         result = run_client("report", "--socket", self.socket_path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), response)

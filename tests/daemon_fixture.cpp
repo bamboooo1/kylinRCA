@@ -754,6 +754,8 @@ int main(int argc, char** argv)
             auto next_snapshot = make_fixture_snapshot(phase);
             if (phase == "large")
                 next_snapshot.report_json = "{\"payload\":\"" + std::string(8 * 1024 * 1024, 'x') + "\"}";
+            if (phase == "formatted")
+                next_snapshot.report_json = "{\n\"payload\":\"a\\nb\"\n}\n";
             snapshots.publish(std::move(next_snapshot));
             require(previous_snapshot->report_json == previous_report);
             std::cout << "published\n" << std::flush;
