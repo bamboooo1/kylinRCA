@@ -230,6 +230,11 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
 
 ## 测试与构建边界
 
+[#74 基准采集](docs/w7-baseline.md) 在进程外复用安装版身份检查、轻量场景和真实 CLI 压测。
+独立模式每场运行一个候选进程，安装模式全程只观察既有实例并复制本轮新增的资源记录。
+取证按同一实例和快照核对，资源汇总分别使用进程、队列和公共窗口时钟。
+负载及临时镜像由测试工具回收，已安装服务仍由 systemd 管理。
+
 - 模块单测直接链接正式 Collector 或 Analyzer。CPU 的 Analyzer 与 Report 由 `kylinrca_cpu_analysis`
   编译一次，生产和测试共用。Memory 单测直接链接自身采样和分析库。
 - `daemon_fixture.cpp` 投递合成事件及 tick，沿用正式 worker 和快照。Python 客户端回归核对 Socket 协议、

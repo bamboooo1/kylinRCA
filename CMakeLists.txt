@@ -236,6 +236,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME pi_service_validation COMMAND ${Python3_EXECUTABLE} -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/pi_service_test.py" "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(pi_service_validation PROPERTIES TIMEOUT 30)
+    add_test(NAME benchmark_baseline COMMAND ${Python3_EXECUTABLE} -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/benchmark_test.py" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(benchmark_baseline PROPERTIES TIMEOUT 30)
     add_test(NAME service_installation COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/service_test.py"
         "${CMAKE_CURRENT_BINARY_DIR}" $<IF:$<BOOL:${KYLINRCA_CORE_ONLY}>,ON,OFF>)
     add_test(NAME diagnoses_rotation COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/diagnoses_test.py"

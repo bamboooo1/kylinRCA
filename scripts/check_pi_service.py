@@ -50,10 +50,10 @@ def check_identity(state, status, instance=None):
     return identity
 
 
-def cli(sock, command, queries):
-    """使用安装版 CLI，记录原始响应和接收时间。错误响应保留在 JSONL 后终止本轮。"""
-    reply = json.loads(run([CLIENT, "--socket", sock, command]))
-    queries.write(reply, monotonic_ns=time.monotonic_ns())
+def cli(sock, command, queries, *, client=None, **metadata):
+    """默认使用安装版 CLI，基准测试可指定候选客户端。记录阶段和接收时间后再检查错误响应。"""
+    reply = json.loads(run([client or CLIENT, "--socket", sock, command]))
+    queries.write(reply, monotonic_ns=time.monotonic_ns(), **metadata)
     require(reply["ok"] and reply["command"] == command, f"CLI 查询失败 {command}")
     return reply["data"]
 

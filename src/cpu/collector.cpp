@@ -74,29 +74,15 @@ bool read_task_cpu_stat(const std::string& path, int pid, int tid, ThreadCpuStat
             right_paren - left_paren - 1);
 
     if (!(fields
-          >> sample.state
-          >> ignored_signed
-          >> ignored_signed
-          >> ignored_signed
-          >> ignored_signed
-          >> ignored_signed
-          >> ignored_unsigned
-          >> ignored_unsigned
-          >> ignored_unsigned
-          >> ignored_unsigned
-          >> ignored_unsigned
-          >> sample.utime
-          >> sample.stime))
+        >> sample.state
+        >> ignored_signed >> ignored_signed >> ignored_signed >> ignored_signed >> ignored_signed
+        >> ignored_unsigned >> ignored_unsigned >> ignored_unsigned >> ignored_unsigned >> ignored_unsigned
+        >> sample.utime
+        >> sample.stime
+        >> ignored_signed >> ignored_signed >> ignored_signed >> ignored_signed >> ignored_signed >> ignored_signed // 第 16～21 字段
+        >> sample.starttime_ticks))
         return false;
 
-    /* 跳过第 16～21 字段，读取第 22 字段 starttime。 */
-    long long skipped = 0;
-    for (int field = 16; field <= 21; ++field) {
-        if (!(fields >> skipped))
-            return false;
-    }
-    if (!(fields >> sample.starttime_ticks))
-        return false;
     timespec now {};
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
         return false;

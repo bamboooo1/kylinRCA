@@ -57,6 +57,25 @@ def available_memory(load_bytes, minimum_available_mib=1024):
     return total_kib, available_kib
 
 
+def memory_plan(load_bytes, minimum_available_mib):
+    """在分配前核对地址空间与可用余量，返回五次基线和按负载推导的触发、恢复百分比。"""
+    _, hard_limit = resource.getrlimit(resource.RLIMIT_AS)
+    require(hard_limit == resource.RLIM_INFINITY or hard_limit >= load_bytes + 64 * MIB,
+            "当前 RLIMIT_AS 不足以运行验证负载")
+    total_kib, available_kib = available_memory(load_bytes, minimum_available_mib)
+    baseline_samples_kib = [available_kib]
+    for _ in range(4):
+        time.sleep(0.25)
+        _, available_kib = available_memory(load_bytes, minimum_available_mib)
+        baseline_samples_kib.append(available_kib)
+    baseline_kib = median(baseline_samples_kib)
+    load_kib = load_bytes // 1024
+    # 把原有四分之一负载宽度的滞回区间放到预期降幅的中间，为启动开销和停载后的系统波动留余量。
+    trigger = round((baseline_kib - 5 * load_kib / 8) / total_kib * 100, 9)
+    recovery = round((baseline_kib - 3 * load_kib / 8) / total_kib * 100, 9)
+    return baseline_samples_kib, trigger, recovery
+
+
 def run_validation(args, output, *, minimum_available_mib=1024, duration=15, socket_path=None):
     """供完整和 Pi 验收复用，按给定负载时长、余量和 Socket 跑空闲、告警、恢复与清理。"""
     daemon = workload = None
@@ -64,20 +83,8 @@ def run_validation(args, output, *, minimum_available_mib=1024, duration=15, soc
     socket_path = socket_path or output / "daemon.sock"
     try:
         load_bytes = args.load_mib * MIB
-        _, hard_limit = resource.getrlimit(resource.RLIMIT_AS)
-        require(hard_limit == resource.RLIM_INFINITY or hard_limit >= load_bytes + 64 * MIB,
-                "当前 RLIMIT_AS 不足以运行验证负载")
-        total_kib, available_kib = available_memory(load_bytes, minimum_available_mib)
-        baseline_samples_kib = [available_kib]
-        for _ in range(4):
-            time.sleep(0.25)
-            _, available_kib = available_memory(load_bytes, minimum_available_mib)
-            baseline_samples_kib.append(available_kib)
+        baseline_samples_kib, trigger, recovery = memory_plan(load_bytes, minimum_available_mib)
         baseline_kib = median(baseline_samples_kib)
-        load_kib = load_bytes // 1024
-        # 把原有四分之一负载宽度的滞回区间放到预期降幅的中间，为启动开销和停载后的系统波动留余量。
-        trigger = round((baseline_kib - 5 * load_kib / 8) / total_kib * 100, 9)
-        recovery = round((baseline_kib - 3 * load_kib / 8) / total_kib * 100, 9)
         common = output / "daemon.conf"
         modules = write_case_config(common, MODULES if args.with_probes else ("memory",),
                                     socket_path=socket_path, window_ms=1000)
