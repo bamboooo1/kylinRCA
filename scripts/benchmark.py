@@ -19,6 +19,7 @@ import time
 from types import SimpleNamespace
 
 import check_ipc
+import kernel_metrics
 import check_pi_service as service
 from benchmark_metrics import NS, check_samples, summarize_phase, write_table
 from check_memory import MIB, WORKLOAD, available_memory, memory_plan
@@ -230,7 +231,7 @@ def check_effective(args, directory, case, status):
     case.update(cpu_ms=status["cpu_sample_interval_ms"], queue_capacity=capacity)
     if status["modules"]["lock"]:
         entries = 4096 if embedded else 16384
-        require(f"start_map requested={entries} actual={entries}" in log, "Lock 起点表容量与预设不符")
+        require(f"[lock] start_map requested={entries} actual={entries}" in log, "Lock 起点表容量与预设不符")
         case["lock_start_map_entries"] = entries
 
 
@@ -404,6 +405,12 @@ def recovered(case, frame):
     return not any(d["target"].get("pid") == task["pid"] for d in diagnoses)
 
 
+def mark_load(case, boundary):
+    """在实际负载两端读取可选内核计数。保留独立的读表时刻，便于核对与主阶段的偏差。"""
+    if "kernel" in case:
+        case["kernel"][boundary] = kernel_metrics.counters(case["kernel"])
+
+
 def exercise(args, directory, case, capture):
     """每次只运行一个受控子进程，锁场景依次重复短竞争。停载后检查健康新窗，中断时仍回收进程。"""
     module, task = case["name"], case["target"]
@@ -419,6 +426,7 @@ def exercise(args, directory, case, capture):
                 f"Memory 基线 {available:.3f}% 低于恢复线 {task['recovery_percent']:.3f}%")
     child = None
     task.update(started_ns=time.monotonic_ns(), started_utc=utc_now())
+    mark_load(case, "first")
     if module == "lock":
         task["bursts"] = []
     try:
@@ -448,7 +456,8 @@ def exercise(args, directory, case, capture):
                     child = None
                 else:
                     require(now >= finish, "负载提前退出")
-                    task.update(stopped_ns=now, stopped_utc=utc_now())
+                    mark_load(case, "last")
+                    task.update(stopped_ns=time.monotonic_ns(), stopped_utc=utc_now())
                     deadline = now + args.recovery * NS
             frame = capture("recovery" if "stopped_ns" in task else "load")
             if not frame:
@@ -555,6 +564,8 @@ def measure(args, directory, case, client, sock, instance, queries):
 
     case["enabled_modules"] = initial["modules"]
     case["window_ms"] = initial["window_ms"]
+    if getattr(args, "kernel_metrics", False):
+        case["kernel"] = kernel_metrics.inventory(initial["pid"])
     case["warmup_ns"] = time.monotonic_ns()
     before = checkpoint("warmup", args.warmup, initial["completed_windows"])
     case["before"] = before
@@ -563,6 +574,7 @@ def measure(args, directory, case, client, sock, instance, queries):
         exercise(args, directory, case, capture)
     else:
         task.update(pid=initial["pid"], started_ns=time.monotonic_ns(), started_utc=utc_now())
+        mark_load(case, "first")
         if module == "ipc":
             ipc_args = SimpleNamespace(client=client, socket=str(sock), rounds=args.ipc_rounds, require_events=[])
             path = directory / "ipc"
@@ -575,6 +587,7 @@ def measure(args, directory, case, client, sock, instance, queries):
             run_churn(directory, case, args.duration)
         else:
             time.sleep(args.duration)
+        mark_load(case, "last")
         task.update(stopped_ns=time.monotonic_ns(), stopped_utc=utc_now())
         case["after"] = checkpoint("recovery", args.cooldown, before["completed_windows"])
     case["end_ns"] = time.monotonic_ns()
@@ -630,7 +643,14 @@ def run_case(args, directory, name, enabled):
                         measure(args, directory, case, client, sock, instance, queries)
                     finally:
                         signal.setitimer(signal.ITIMER_REAL, 0)
+                        kernel = case.get("kernel")
+                        if kernel and "last" in kernel:
+                            kernel["summary"] = kernel_metrics.summarize(kernel)
         resources(directory, case)
+        for module, stats in case.get("kernel", {}).get("summary", {}).items():
+            for key, value in stats["delta"].items():
+                if key.endswith(("update_fail", "delete_fail", "ringbuf_drop")):
+                    require(not value, f"{module} 内核损失 {key}={value}")
         case["outcome"] = "passed"
     except ScenarioSkipped as error:
         case.update(outcome="skipped", reason=str(error))
@@ -656,6 +676,7 @@ def parse_args():
     parser.add_argument("--output", type=Path, required=True, help="仅接受全新目录")
     parser.add_argument("--socket", type=Path, help="安装版现有 Socket 的绝对路径")
     parser.add_argument("--cases", nargs="+", choices=(*CASES, "churn"), help="默认七场景，churn 为独立短进程专项")
+    parser.add_argument("--kernel-metrics", action="store_true", help="按本实例程序 ID 记录 Map 及主阶段内核计数")
     parser.add_argument("--profile", choices=("full", "embedded"), help="独立测试使用实际预设，资源采样统一为 1 秒")
     parser.add_argument("--window-ms", type=int, help="显式覆盖公共窗口")
     parser.add_argument("--cpu-ms", type=int, help="显式覆盖 CPU 周期")
@@ -689,6 +710,8 @@ def parse_args():
             parser.error(f"{key} 超出范围 {low}..{high}")
     if "churn" in args.cases and (args.mode != "isolated" or args.duration > 30):
         parser.error("短进程专项需使用 isolated 模式且时长不超过 30 秒")
+    if args.kernel_metrics and args.mode == "smoke":
+        parser.error("smoke 不加载内核探针")
     if args.mode == "smoke" and set(args.cases) - {"idle", "memory", "ipc"}:
         parser.error("免特权冒烟仅支持 idle、memory、ipc")
     if args.mode != "smoke" and os.geteuid() != 0:
@@ -736,6 +759,8 @@ def main():
             if getattr(args, key) is None:
                 continue
             command.extend(["--" + key.replace("_", "-"), str(getattr(args, key))])
+        if args.kernel_metrics:
+            command.append("--kernel-metrics")
         if args.mode == "installed":
             command.extend(["--socket", str(args.socket)])
         result["replay"] = shlex.join(command) + ' --output ' + shlex.quote(str(args.output)) + '-$(date +%s%N)'

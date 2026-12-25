@@ -6,6 +6,7 @@
 #include "ring_buffer_consumer.h"
 
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <vector>
 
@@ -18,11 +19,11 @@ public:
     };
 
     // daemon 与原始事件专项在内核预检后传入模块名、对象路径和共享接收器。
-    // 主线程可指定一张变长表，在加载前设置条目数，加载后向内核核实容量。
+    // 主线程传入本模块的容量列表。加载前设置 Hash 条目数或 RingBuffer 字节数，加载后逐张回读。
     // 通过验证后才调用模块的 configure 写入专用 Map，再登记 events 并挂载。
     // 任一步失败均返回 false，调用方停止启动，对象负责释放已持有资源。
     bool start(const char* name, const char* path, const std::function<bool(bpf_object*)>& configure,
-               RingBufferConsumer& consumer, kylinrca::Logger& log, MapCapacity capacity = {nullptr, 0});
+               RingBufferConsumer& consumer, kylinrca::Logger& log, std::initializer_list<MapCapacity> capacities = {});
     // 启动方在 start 后读取实际失败阶段或全部程序挂载成功的结果。
     const ModuleCapability& result() const { return result_; }
     // 停止产生新事件。调用方随后排空 consumer，并在析构前读取计数。

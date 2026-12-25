@@ -256,21 +256,27 @@ int run(const std::filesystem::path& bpf_dir, const AppConfig& config, const Cpu
     const auto probe_path = [&](const std::filesystem::path& built) {
         return bpf_dir.empty() ? built : bpf_dir / built.filename();
     };
+    // 起点和累计表按并发对象数预算。CPU 和 Syscall 可能突发，仍保留原环大小；
+    // 只有低频 Lock 和 I/O 缩小环，显式 Lock 条目配置继续优先于预设。
+    const unsigned entries = config.embedded ? 4096 : 16384;
+    const unsigned light_ring = (config.embedded ? 128 : 256) * 1024;
     if ((config.enable_syscall &&
          !syscall_probe.start("syscall", probe_path(KYLINRCA_SYSCALL_BPF_OBJECT).c_str(),
-                              configure_syscall_namespace, consumer, runtime_log)) ||
+                              configure_syscall_namespace, consumer, runtime_log, {{"start_map", entries}})) ||
         (config.enable_cpu &&
          !cpu_probe.start("cpu", probe_path(KYLINRCA_CPU_BPF_OBJECT).c_str(),
-                          configure_cpu_namespace, consumer, runtime_log)) ||
+                          configure_cpu_namespace, consumer, runtime_log,
+                          {{"runnable_ts_map", entries}, {"runtime_map", entries}, {"task_ids", entries}})) ||
         (config.enable_lock &&
          !lock_probe.start("lock", probe_path(KYLINRCA_LOCK_BPF_OBJECT).c_str(),
                            [&](bpf_object* object) { return configure_lock_probe(object, lock_config.target_pid); },
-                           consumer, runtime_log, {"start_map", lock_config.capacity(config.embedded)})) ||
+                           consumer, runtime_log, {{"start_map", lock_config.capacity(config.embedded)},
+                                                   {"events", light_ring}})) ||
         // I/O 启动时传入设备配置函数，完成 events 接收登记和全部请求生命周期探针挂载。
         (config.enable_io &&
          !io_probe.start("io", probe_path(KYLINRCA_IO_BPF_OBJECT).c_str(),
                          [&](bpf_object* object) { return configure_io_probe(object, io_config.device); },
-                         consumer, runtime_log)))
+                         consumer, runtime_log, {{"io_starts", entries}, {"events", light_ring}})))
         return 1;
 
     CpuUsageSampler cpu_sampler;

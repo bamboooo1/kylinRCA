@@ -197,7 +197,7 @@ def check_lock_filter(build, directory, filtered):
         pids = {worker.pid for worker in workers}
         require(observed == {target} if filtered else pids <= observed, f"PID 过滤失败 {pids} -> {observed}")
         entries = 2048 if filtered else 4096
-        require(f"start_map requested={entries} actual={entries}" in (directory / "daemon.log").read_text(),
+        require(f"[lock] start_map requested={entries} actual={entries}" in (directory / "daemon.log").read_text(),
                 "内核回读容量与预期不符")
         return {"workers": sorted(pids), "target_pid": target if filtered else 0,
                 "observed": sorted(observed), "entries": entries}
