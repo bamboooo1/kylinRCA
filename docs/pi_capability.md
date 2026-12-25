@@ -187,6 +187,25 @@ CPU 差分起点为 365443948328 ns，晚约 76 ms。首窗已有 Memory 读数�
 `unavailable` 或开关与采样状态矛盾立即失败。仍须取得两份不同的新样本，每份均要求
 三个 CLI 查询来自同一完整窗口、热点及报告与模块开关一致、Memory 测试诊断存在。
 
+### 恢复复测结果
+
+2026-12-25，Pi 3 B+ 切回 `6.18.60-v8-kylinrca-btf+`，运行时 BTF SHA-256 为
+`18221ecb06decb9c27a534002f10887f761c52cc3b90f0da8e170032f356f0fe`。
+使用 `8a272fa` 的验收脚本复测，未重新编译。与原厂内核对照的七个产物逐项校验一致。
+两次正常运行的配置仅临时 Socket 路径不同，均请求五模块并允许降级。脚本输出 `PASS recovered`，退出 0。
+修正脚本后，Pi 的 `daemon_integration` 通过，WSL 完整与 Core-only 构建重新运行 CTest 均通过 35/35 项。
+
+| 检查项 | 复测证据 |
+| --- | --- |
+| 部分初始化失败 | 三轮第二次挂载失败和重试后 FD 数均恢复。损坏 CPU 对象使 daemon 退出 1，未留下 Socket，程序、Map 和 Link 的前后 ID 集合分别相同 |
+| 模块恢复 | `requested_modules` 与 `modules` 五项均为 true，`degraded_modules` 为空。第 1 窗 CPU 仍待采样，第 2、3 窗的 `status`、`top` 和 `report` 分别同批，五个模块均有热点和统计对象 |
+| 采样与诊断 | 第 2、3 窗分别有 3、4 份 Memory 样本，均出现测试阈值触发的 `MEMORY_PRESSURE`。Syscall 累计消费量从 703 增至 1651，CPU 从 266 增至 504 |
+| 停机清理 | 第 5 个快照是唯一尾窗。daemon 退出 0，Socket 已删除，本实例持有的 14 个 BPF 程序 ID 均已释放 |
+
+这两个窗口内 Lock 和 I/O 的事件计数均为 0。本轮确认两者重新挂载且空窗可查询，未验证负载下的告警。
+Pi 证据目录为 `~/w7-evidence/pi76-retest/`，其中 `stock/` 是原厂阶段记录的原样副本，
+`recovered/` 为本次复测。WSL 在 `build/w76/pi76/retest/` 保存两阶段记录、复测脚本与集成测试日志。
+
 ### 操作顺序
 
 在有可读 BTF 的内核上以普通用户构建完整版本。以下重启方式仅用于已部署并核对过一次性
