@@ -111,6 +111,7 @@ sudo ./build/kylinrca_client report --format markdown
 - [W7 内核资源与事件核对](docs/w7-bpf.md) 说明预设容量、突发专项和 Benchmark 的 `--kernel-metrics`。
 - [W7 用户态分析管线与 embedded 对照](docs/w7-embedded.md) 提供[五模块部署示例](config/embedded.conf.example)、离线回放数据和单因素实采命令。
 - [W7 双平台基线与字段说明](docs/w7-baseline.md) 介绍 `scripts/benchmark.py` 的免特权冒烟、独立候选和安装版采集。测试工具与被测构建可以来自不同提交。
+- [W7 三轮性能对照](docs/w7-comparison.md) 固定 W6、W7 和采集工具版本，分平台复核资源、诊断、内核上报与 IPC 延迟。
 - `ctest --test-dir build --output-on-failure` 检查分析、样本、配置与 Socket。正式采集需要适用的内核能力和权限。
 - Ubuntu 安装版服务的五模块短测、资源采样和 6 小时验收口径见 [W6 稳定性验收](docs/w6-stability/README.md)。
 - 对已运行的服务执行 1000 次查询，使用 `scripts/check_ipc.py`。[大报告发送对照](docs/w7-ipc.md)单独测量服务端。见 [IPC 实采结果与 Ubuntu 复测步骤](docs/w6-ipc/README.md)。

@@ -14,6 +14,8 @@ from unittest.mock import patch
 BUILD = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark as bench
+import benchmark_compare as compare
+import benchmark_matrix as matrix
 from benchmark_metrics import NS, check_samples, summarize_phase
 from pi_scenarios import light_io_command
 
@@ -102,6 +104,73 @@ class MetricsTest(unittest.TestCase):
         for stats in bench.check_ipc.summarize(rows).values():
             self.assertEqual([stats[k] for k in ("success", "failed", "p50_ms", "p95_ms", "p99_ms", "max_ms")],
                              [99, 1, 50, 95, 99, 100])
+
+
+class ComparisonTest(unittest.TestCase):
+    def test_rotation_and_cleanup(self):
+        """各组轮换首中末位置。失败留档后可以继续，未回收负载时必须中断。"""
+        order = [group for _, group in matrix.plan()]
+        for i in range(3):
+            self.assertCountEqual(order[i * 3:i * 3 + 3], matrix.GROUPS.keys())
+            self.assertCountEqual(order[i::3], matrix.GROUPS.keys())
+        rows = [dict(outcome="passed", cleanup=dict(daemon_exit=0, socket_removed=True)) for _ in bench.CASES]
+        rows[1]["outcome"] = "failed"
+        rows[3]["outcome"] = "skipped"
+        self.assertTrue(matrix.can_continue(rows))
+        self.assertFalse(matrix.can_continue(rows[:-1]))
+        rows[1]["cleanup"]["child_reaped"] = False
+        self.assertFalse(matrix.can_continue(rows))
+
+    def test_range_and_zero(self):
+        """中位数下降但波动重叠时不作确认，零基数和轮数不足分别处理。"""
+        base = compare.spread([2, 4, 3])
+        self.assertEqual(base, dict(n=3, median=3, low=2, high=4))
+        self.assertFalse(compare.change(base, compare.spread([1, 1, 2]))["lower"])
+        zero = compare.spread([0, 0, 0])
+        self.assertEqual(compare.change(base, zero), dict(delta=-3, percent=-100, lower=True))
+        self.assertIsNone(compare.change(zero, base)["percent"])
+        self.assertIsNone(compare.change(base, compare.spread([1, None, 1])))
+        self.assertIsNone(compare.spread([None]))
+
+    def test_partial_diagnosis(self):
+        """失败进入诊断分母，跳过单列。丢弃仍可复查，缺测的其他模块不得补零。"""
+        rows = [dict(name="lock", outcome="passed", hit=True, recovered=True, values=dict(trigger_ms=85)),
+                dict(name="lock", outcome="failed", hit=False, recovered=False),
+                dict(name="lock", outcome="skipped")]
+        summary = compare.aggregate(rows)
+        self.assertEqual((summary["hit_percent"], summary["skipped"], summary["failed"]), (50, 1, 1))
+        self.assertEqual(summary["metrics"]["trigger_ms"]["n"], 1)
+        case = dict(kernel=dict(summary=dict(cpu=dict(delta=dict(ringbuf_drop=3, emitted=4)),
+                                             syscall=dict(delta={}))))
+        self.assertEqual(compare.losses(case), {"cpu_ringbuf_drop": 3})
+
+    def test_memory_windows(self):
+        """只按完整负载窗的定时读数计数，排除跨边界的窗口与尾窗。"""
+        reports = [dict(window_complete=True, final=i == 3, window_start_ns=i * NS,
+                        window_end_ns=(i + 1) * NS, memory=dict(sample_count=i)) for i in range(5)]
+        task = dict(started_ns=1, stopped_ns=5 * NS - 1)
+        self.assertEqual(compare.memory_samples(reports, task), (3, 2))
+        reports[2]["memory"] = None
+        self.assertEqual(compare.memory_samples(reports, task), (None, 2))
+
+    def test_mismatched_run(self):
+        """可异地复核原机目录，但不接受改动后的参数、目标提交或缺少的场景。"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "01-full"
+            path.mkdir()
+            (path / "CMakeCache.txt").write_text("CMAKE_CXX_FLAGS:STRING=-O2\n")
+            env = dict(source="/src/w7", arguments=matrix.arguments(Path("/src"), Path("/out/01-full"), "full"),
+                       build_mode="full", btf_sha256="btf", target_sha=matrix.W7, tool_sha=matrix.W7,
+                       target_status="", tool_status="")
+            result = dict(mode="isolated", target_sha=matrix.W7,
+                          cases=[dict(name=n, outcome="skipped") for n in bench.CASES])
+            compare.verify_run(path, "full", env, result)
+            with self.assertRaises(ValueError):
+                compare.verify_run(path, "full", dict(env, target_sha=matrix.W6), result)
+            with self.assertRaises(ValueError):
+                compare.verify_run(path, "full", dict(env, arguments=env["arguments"][1:]), result)
+            with self.assertRaises(ValueError):
+                compare.verify_run(path, "full", env, dict(result, cases=result["cases"][:-1]))
 
 
 class ScenarioTest(unittest.TestCase):
