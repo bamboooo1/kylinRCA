@@ -27,7 +27,8 @@ sudo ./build/kylinrcad --config config/kylinrca.conf.example \
 | `log_level` | `info` | `debug`、`info`、`warn` 或 `error` |
 | `socket_path` | `/run/kylinrca/kylinrca.sock` | 有效且能装入 Unix Socket 地址的绝对路径 |
 | `window_ms` | 1000 | 整数 1 到 60000，控制五模块统一结算和快照发布 |
-| `enable_syscall`、`enable_cpu`、`enable_lock`、`enable_io` | `true` | 布尔值，Core-only 启动时须关闭 Lock 和 I/O |
+| `enable_syscall`、`enable_cpu`、`enable_lock`、`enable_io` | `true` | 布尔值，Core-only 严格启动时须关闭 Lock 和 I/O |
+| `allow_module_fallback` | `false` | 布尔值，仅在挂载前跳过确认不支持的探针 |
 | `enable_memory` | `true` | 布尔值；只开 Memory 可用 `config/memory-only.conf.example` |
 
 先选预设，再应用显式字段，文件行序和命令行选项顺序均不影响覆盖。省略 profile 保留原行为。
@@ -44,6 +45,23 @@ embedded 将公共窗口设为 2000 ms、资源周期设为 10000 ms，Lock 起�
 
 所有整数均使用十进制，正 uint32 为 1 到 4294967295。百分比默认范围为 0 到 100。
 非法配置退出 2，修正报错文件和字段后手动重启。模块关闭也会校验显式传入的文件。
+
+## 模块降级策略
+
+两个 profile 默认都严格启动。配置文件只接受小写 `true` 和 `false`。若同一套 ARM64 产物必须兼容没有运行时 BTF 的设备，
+在公共配置中设置 `allow_module_fallback=true` 并保留 `enable_memory=true`。已有字段直接改值，重复键会报错。
+
+| 启动条件 | 默认严格 | 明确允许降级 |
+| --- | --- | --- |
+| Core-only 请求 Lock 或 I/O | 退出 2，提示关闭对应模块 | 跳过构建省略的探针 |
+| 标准 BTF 缺失且 libbpf 未找到备用来源 | 退出 1 | 跳过请求的 BPF 探针，保留已启用的 Memory |
+| CPU、I/O 跟踪点或 I/O 释放函数签名不兼容 | 退出 1 | 只跳过受影响的探针 |
+| 所有模块均被用户关闭、显式配置有误 | 退出 2 | 退出 2 |
+| BTF 解析失败、探针权限不足、对象损坏或丢失、加载或挂载失败 | 退出 1 | 退出 1 |
+
+不自动开启用户关闭的模块。降级后没有可用模块时退出 1。Memory 单项读数缺失沿用原有逐项容错，
+整个 procfs 缺失且请求了 Memory 时启动失败。启动后不动态重试，修复环境后重启即可按原配置重新预检。
+安装版沿用既有配置，更新程序不会替用户启用降级。用 [status](daemon_socket.md#status) 核实实际运行组合。
 
 ## CPU
 

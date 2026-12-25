@@ -33,11 +33,44 @@ void write_pending_events(std::ostream& out, const PendingEvents& pending)
         << ",\"peak\":" << pending.peak << ",\"capacity_drops\":" << pending.capacity_drops << '}';
 }
 
+// 实际启用项加上主动降级项就是原始请求。保留旧 modules 的布尔值和五个键。
+void write_modules(std::ostream& out, const kylinrca::AppConfig& settings, const DegradedModules& degraded)
+{
+    const auto flags = [&](bool requested) {
+        const auto enabled = [&](const char* name, bool active) {
+            return active || (requested && degraded.count(name));
+        };
+        out << "{\"syscall\":" << enabled("syscall", settings.enable_syscall)
+            << ",\"cpu\":" << enabled("cpu", settings.enable_cpu)
+            << ",\"lock\":" << enabled("lock", settings.enable_lock)
+            << ",\"io\":" << enabled("io", settings.enable_io)
+            << ",\"memory\":" << settings.enable_memory << '}';
+    };
+    out << ",\"modules\":";
+    flags(false);
+    out << ",\"requested_modules\":";
+    flags(true);
+    out << ",\"allow_module_fallback\":" << settings.allow_module_fallback << ",\"degraded_modules\":{";
+    bool first = true;
+    for (const auto& [name, result] : degraded) {
+        if (!first) out << ',';
+        first = false;
+        write_json_string(out, name);
+        out << ":{\"status\":\"" << (result.status == CapabilityStatus::NotBuilt ? "not_built" : "unsupported")
+            << "\",\"stage\":";
+        write_json_string(out, result.stage);
+        out << ",\"error\":" << result.error << ",\"reason\":";
+        write_json_string(out, result.reason);
+        out << '}';
+    }
+    out << '}';
+}
+
 // 汇总窗口是否可用及部分证据的有效性，查询者可以区分空闲、等待和采样中断。
 std::string make_status_json(const kylinrca::AppConfig& settings,
                              const AnalysisProgress& progress, const CpuWindow& cpu,
                              const LockAnalyzer& lock, const IoSnapshot& io, const MemorySnapshot& memory,
-                             const std::string& io_health)
+                             const std::string& io_health, const DegradedModules& degraded)
 {
     std::ostringstream output;
     output << std::boolalpha
@@ -53,12 +86,9 @@ std::string make_status_json(const kylinrca::AppConfig& settings,
            << ",\"pending_events\":";
     write_pending_events(output, progress.pending);
     output << ",\"cpu_sample_interval_ms\":" << progress.cpu_interval_ms
-           << ",\"window_ms\":" << settings.window_ms
-           << ",\"modules\":{\"syscall\":" << settings.enable_syscall
-           << ",\"cpu\":" << settings.enable_cpu
-           << ",\"lock\":" << settings.enable_lock << ",\"io\":" << settings.enable_io
-           << ",\"memory\":" << settings.enable_memory << '}'
-           << ",\"processed_events\":{\"syscall\":" << progress.syscall_events
+           << ",\"window_ms\":" << settings.window_ms;
+    write_modules(output, settings, degraded);
+    output << ",\"processed_events\":{\"syscall\":" << progress.syscall_events
            << ",\"cpu\":" << progress.cpu_events
            << ",\"lock\":" << progress.lock_events
            << ",\"io\":" << progress.io_events << "},\"sampling\":{"
@@ -131,7 +161,8 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
                                   const LockAnalyzer& lock_analysis,
                                   const IoSnapshot& io_state,
                                   const MemorySnapshot& memory,
-                                  const std::optional<Diagnosis>& syscall_diagnosis)
+                                  const std::optional<Diagnosis>& syscall_diagnosis,
+                                  const DegradedModules& degraded)
 {
     // 先从分析器读取同一次发布的诊断。JSON 在发布前生成，Markdown 查询仍读取这个值。
     DiagnosisReport diagnosis_report{progress.snapshot_id, progress.window_end_ns, progress.final,
@@ -242,6 +273,6 @@ DaemonSnapshot make_daemon_snapshot(const kylinrca::AppConfig& settings,
     reports << '}';
 
     report_json += reports.str();
-    return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory, io_health),
+    return {make_status_json(settings, progress, cpu_window, lock_analysis, io_state, memory, io_health, degraded),
             hotspots.str(), std::move(report_json), std::move(diagnosis_report), progress};
 }

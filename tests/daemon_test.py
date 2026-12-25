@@ -14,13 +14,17 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 FIXTURE = sys.argv.pop(1)
 DAEMON = sys.argv.pop(1)
 CLIENT = sys.argv.pop(1)
+BTF_STUB = sys.argv.pop(1)
+CORE = sys.argv.pop(1) == "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_daemon import SYSCALL_FAILURE_WORKLOAD, check_protocol
+from check_fallback import check_running, rejected
 from check_shutdown import check_shutdown_reports, run_shutdown
 from validation_common import (QueryLog, QueryRecorder, check_report_pair, parse_markdown_report,
                                read_daemon_reports, start_daemon, stop_monitor, write_case_config)
@@ -35,6 +39,45 @@ def replay_reports(phase):
     """让正式 worker 处理固定消息序列，逐行读取中间报告和尾窗，保留异常用例的丢弃证据。"""
     stream = subprocess.check_output([FIXTURE, "--report-stream", phase], text=True, timeout=5)
     return [json.loads(line)["data"] for line in stream.splitlines()]
+
+
+class CapabilityTest(unittest.TestCase):
+    def setUp(self):
+        """所有子进程共用本轮临时路径，确保失败后能立即重启。"""
+        tmp = tempfile.TemporaryDirectory(prefix="krca76-test-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.sock = self.root / "daemon.sock"
+        self.build = Path(DAEMON).parent
+
+    def test_missing_btf(self):
+        """同一内核输入覆盖默认严格、无剩余模块、降级实采和显式关闭。"""
+        with patch.dict(os.environ, LD_PRELOAD=BTF_STUB, TEST_BTF="missing"):
+            rejected(self.build, self.root / "strict", self.sock, ["cpu", "memory"],
+                     "No runtime kernel BTF", allow=False)
+            rejected(self.build, self.root / "none", self.sock, ["cpu"], "No usable modules")
+            check_running(self.build, self.root / "fallback", self.sock, ["cpu", "memory", "syscall"],
+                          {"cpu": "btf", "syscall": "btf"})
+        log = (self.root / "fallback/daemon.log").read_text()
+        self.assertIn("cpu=degraded", log)
+        self.assertIn("io=off", log)
+        self.assertIn("memory=enabled", log)
+
+    def test_probe_omitted_or_incompatible(self):
+        """核心构建先查构建路径，完整构建则遇到缺少 I/O 签名的类型表。"""
+        with patch.dict(os.environ, LD_PRELOAD=BTF_STUB, TEST_BTF="signature"):
+            marker = "Probe omitted" if CORE else "btf_trace_block_rq_issue"
+            rejected(self.build, self.root / "strict", self.sock, ["io", "memory"],
+                     marker, allow=False, code=2 if CORE else 1)
+            check_running(self.build, self.root / "allowed", self.sock, ["io", "memory"],
+                          {"io": "build" if CORE else "tracepoint"})
+
+    def test_fallback_rejects_unconfirmed_errors(self):
+        """预检权限、类型损坏、对象加载错误均不能以仅剩 Memory 的形式通过。"""
+        for mode, marker in (("denied", "stage=btf error=-13"), ("broken", "stage=btf error=-22"),
+                             ("load", "stage=load error=-22")):
+            with self.subTest(mode=mode), patch.dict(os.environ, LD_PRELOAD=BTF_STUB, TEST_BTF=mode):
+                rejected(self.build, self.root / mode, self.sock, ["syscall", "memory"], marker)
 
 
 class DaemonQueryTest(unittest.TestCase):
@@ -1115,6 +1158,9 @@ class DaemonPipelineTest(unittest.TestCase):
                     result = run_client("--socket", str(socket_path), "status")
                     self.assertEqual(result.returncode, 0, result.stderr)
                     status = json.loads(result.stdout)["data"]
+                    self.assertFalse(status["allow_module_fallback"])
+                    self.assertEqual(status["requested_modules"], status["modules"])
+                    self.assertEqual(status["degraded_modules"], {})
                     self.assertEqual(status["completed_windows"], status["snapshot_id"])
                     if status["completed_windows"] >= 8:
                         break

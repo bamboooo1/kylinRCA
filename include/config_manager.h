@@ -19,6 +19,7 @@ struct AppConfig {
     bool enable_lock = true;
     bool enable_io = true;
     bool enable_memory = true;
+    bool allow_module_fallback = false; // 仅允许跳过预检已确认能力缺失的探针。
     bool embedded = false;
     std::uint32_t event_queue_capacity = 16384; // 普通事件容量，定时消息另计。
     bool enable_resource_monitor = false;

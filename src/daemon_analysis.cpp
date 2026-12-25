@@ -44,7 +44,7 @@ DaemonSnapshot initial_daemon_snapshot(const DaemonAnalysisSettings& settings, u
                                 CpuWindow{}, CpuAnalyzer(settings.cpu),
                                 LockAnalyzer(settings.lock), io_state,
                                 MemoryAnalyzer(settings.common.enable_memory, settings.memory).snapshot(),
-                                std::nullopt);
+                                std::nullopt, settings.degraded);
 }
 
 void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
@@ -182,7 +182,7 @@ void analyze_events(EventQueue& queue, const DaemonAnalysisSettings& settings,
             common, progress, syscall_totals, syscall_window,
             cpu_window, cpu_analysis, lock_analysis,
             make_io_snapshot(common.enable_io, io_analysis, health),
-            memory_analysis.finish_window(), syscall_diagnosis));
+            memory_analysis.finish_window(), syscall_diagnosis, settings.degraded));
 
         // 写入前计算完整 NDJSON 记录的字节数，避免轮转时拆分单条诊断报告。
         constexpr char prefix[] = "{\"type\":\"daemon_report\",\"data\":";
