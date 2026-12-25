@@ -110,7 +110,7 @@ Core-only 启用 Syscall 和 CPU 时，请在公共配置显式设置 `enable_lo
 - [W7 双平台基线与字段说明](docs/w7-baseline.md) 介绍 `scripts/benchmark.py` 的免特权冒烟、独立候选和安装版采集。测试工具与被测构建可以来自不同提交。
 - `ctest --test-dir build --output-on-failure` 检查分析、样本、配置与 Socket。正式采集需要适用的内核能力和权限。
 - Ubuntu 安装版服务的五模块短测、资源采样和 6 小时验收口径见 [W6 稳定性验收](docs/w6-stability/README.md)。
-- 对已运行的服务执行 1000 次查询，使用 `scripts/check_ipc.py`。见 [IPC 实采结果与 Ubuntu 复测步骤](docs/w6-ipc/README.md)。
+- 对已运行的服务执行 1000 次查询，使用 `scripts/check_ipc.py`。[大报告发送对照](docs/w7-ipc.md)单独测量服务端。见 [IPC 实采结果与 Ubuntu 复测步骤](docs/w6-ipc/README.md)。
 - 在树莓派上使用 `scripts/check_pi_service.py` 验证安装版服务的 CPU、Syscall 实采和停载恢复。试装、重启及卸载需要显式选择 `--suite lifecycle`。见 [W6 树莓派验收](docs/w6-pi/README.md)。
 - 完整构建可用 `sudo python3 -B scripts/check_daemon.py --build build --suite shutdown` 验证双信号停机、清理和重启。
   在启用 systemd 的环境可用 `python3 -B scripts/check_shutdown_service.py --build build` 验证临时用户服务的重启与停止。见 [停机专项](docs/w6-shutdown/README.md)。

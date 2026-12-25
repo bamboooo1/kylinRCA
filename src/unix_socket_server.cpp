@@ -4,6 +4,7 @@
 #include "diagnosis_reporter.h"
 
 #include <algorithm>
+#include <string_view>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -76,20 +77,38 @@ bool wait_for_client(int client_fd, short events, std::chrono::steady_clock::tim
     return false;
 }
 
-// 从响应准备好时开始计时，按已写入的字节数续发。对方断开或超时就放弃剩余内容。
-void send_response(int client_fd, const std::string& response,
-                   const std::atomic<bool>& stopping)
+// 接待线程传入协议头、只读快照正文和结尾。所有片段共用发送期限，短写只移动本地游标。
+// 调用方在本函数返回前持有快照，分段发送期间无需锁住仓库。超时、停机或断连立即放弃剩余字节。
+void send_response(int client_fd, const std::atomic<bool>& stopping, std::string_view prefix,
+                   std::string_view body = {}, std::string_view suffix = {})
 {
     const auto deadline = std::chrono::steady_clock::now() + client_timeout;
-    std::size_t sent_bytes = 0;
-    while (sent_bytes < response.size() && wait_for_client(client_fd, POLLOUT, deadline, stopping)) {
-        const auto written = send(client_fd, response.data() + sent_bytes,
-                                  response.size() - sent_bytes, MSG_NOSIGNAL);
+    iovec parts[3];
+    msghdr message{};
+    message.msg_iov = parts;
+    for (auto part : {prefix, body, suffix}) {
+        // sendmsg 只读取缓冲区，iovec 与接收接口共用，基址类型为 void*。
+        if (!part.empty())
+            parts[message.msg_iovlen++] = {const_cast<char*>(part.data()), part.size()};
+    }
+    while (message.msg_iovlen && wait_for_client(client_fd, POLLOUT, deadline, stopping)) {
+        const auto written = sendmsg(client_fd, &message, MSG_NOSIGNAL);
         if (written < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
             continue;
         if (written <= 0)
             return;
-        sent_bytes += static_cast<std::size_t>(written);
+        auto consumed = static_cast<std::size_t>(written);
+        while (consumed) {
+            auto& part = *message.msg_iov;
+            if (consumed < part.iov_len) {
+                part.iov_base = static_cast<char*>(part.iov_base) + consumed;
+                part.iov_len -= consumed;
+                break;
+            }
+            consumed -= part.iov_len;
+            ++message.msg_iov;
+            --message.msg_iovlen;
+        }
     }
 }
 
@@ -232,7 +251,7 @@ void UnixSocketServer::handle_client(int client_fd)
         // 还没找到换行，但已经收到至少 64 字节||找到了换行，但位置已经达到 64 或更大
         if ((newline == std::string::npos && request.size() >= request_limit) ||
             (newline != std::string::npos && newline >= request_limit)) {
-            send_response(client_fd, "{\"ok\":false,\"error\":\"request_too_long\"}\n", stopping_);
+            send_response(client_fd, stopping_, "{\"ok\":false,\"error\":\"request_too_long\"}\n");
             return;
         }
         if (newline == std::string::npos)
@@ -252,21 +271,21 @@ void UnixSocketServer::handle_client(int client_fd)
             response << "{\"ok\":true,\"command\":\"report-markdown\",\"data\":{\"markdown\":";
             write_json_string(response, diagnosis_markdown(captured_snapshot->diagnosis_report));
             response << "}}\n";
-            send_response(client_fd, response.str(), stopping_);
+            send_response(client_fd, stopping_, response.str());
             return;
         } else {
-            send_response(client_fd, "{\"ok\":false,\"error\":\"unknown_command\"}\n", stopping_);
+            send_response(client_fd, stopping_, "{\"ok\":false,\"error\":\"unknown_command\"}\n");
             return;
         }
-        /*假设命令为 "top"，选中的答案暂时简化为 {"limit":10}，拼出来就是：
-            {"ok":true,"command":"top","data":{"limit":10}}*/
-        std::string response = "{\"ok\":true,\"command\":\"" + request + "\",\"data\":" + *payload + '}';
-        //删除响应内部用于排版的换行
-        auto new_end = std::remove(response.begin(), response.end(), '\n');
-        response.erase(new_end, response.end());
-        //在整个响应末尾加一个换行。以判断答案接收完整。
-        response += '\n';
-        send_response(client_fd, response, stopping_);
+        // 正常快照已经是单行 JSON，直接引用正文。仅有排版换行时才创建副本，保留字符串里的转义序列。
+        const auto prefix = "{\"ok\":true,\"command\":\"" + request + "\",\"data\":";
+        std::string compact;
+        if (payload->find('\n') != std::string::npos) {
+            compact = *payload;
+            compact.erase(std::remove(compact.begin(), compact.end(), '\n'), compact.end());
+            payload = &compact;
+        }
+        send_response(client_fd, stopping_, prefix, *payload, "}\n");
         return;
     }
 }
