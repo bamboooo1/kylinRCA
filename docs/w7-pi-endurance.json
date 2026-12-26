@@ -1,0 +1,920 @@
+{
+  "script_sha256": "d3d1e51a9faa8f81171bcee52d5e929caccb1da04e63f1fbbde12d7d6ffd1e8b",
+  "start_ns": 1067605671889,
+  "start_utc": "2026-12-26T08:43:40.488972+00:00",
+  "end_ns": 15467667497470,
+  "end_utc": "2026-12-26T12:43:40.550813+00:00",
+  "profile": "embedded",
+  "period_ms": 5000,
+  "reports": 7202,
+  "final_reports": 1,
+  "rotations": 153,
+  "rss_delta_kib": 5924.0,
+  "queue_peak": 2658,
+  "pending_peak": 2138,
+  "min_free_bytes": 3781345280,
+  "uninstalled": true,
+  "environment": {
+    "target_sha": "24098f1327693058008abfdab20f62c31decdfae",
+    "arch": "aarch64",
+    "kernel": "6.18.60-v8-kylinrca-btf+",
+    "btf_sha256": "18221ecb06decb9c27a534002f10887f761c52cc3b90f0da8e170032f356f0fe",
+    "artifacts": {
+      "kylinrcad": "3eafe9ccbbb62e6d8f468713771b5e6a7031bc022d73d97cd0bbab8fbcafa1b2",
+      "kylinrca_client": "9eb417785aa5842940470800ecf699bf2f6a38a7d19b8a86ad53d5bb2d8046d4",
+      "syscall.bpf.o": "32f48d935d2f93eef1f8efbdb15f6331403e7f633bbfa7f292b837bbc17b95e2",
+      "cpu.bpf.o": "bce8ab99b5184c298eee6d04dee44ac4077175ba45558967164e9ec6173345e8",
+      "lock.bpf.o": "fd29edb12fc1c64d932675f44fbc7c90e28954b32f1ad92fbcb1b676b90e910b",
+      "io.bpf.o": "aa67372088f47bfeefcb491539c2d75abd7a0dc9d8a8f9e6f5ad9f543d895cae",
+      "kylinrca_lock_test": "a46178e023d950ec84ee94950039e3dbbcb52baa2f0f8ed3afc8e21c18553501"
+    }
+  },
+  "config": {
+    "cpu.conf": {
+      "high_usage_threshold_percent": "10.0",
+      "recovery_threshold_percent": "5.0",
+      "runqueue_delay_threshold_us": "4294967295",
+      "alert_consecutive_samples": "1",
+      "recovery_consecutive_samples": "1"
+    },
+    "io.conf": {
+      "latency_threshold_us": "100",
+      "min_samples": "2"
+    },
+    "kylinrca.conf": {
+      "profile": "embedded",
+      "log_level": "info",
+      "socket_path": "/run/kylinrca/kylinrca.sock",
+      "enable_syscall": "true",
+      "enable_cpu": "true",
+      "enable_memory": "true",
+      "enable_lock": "true",
+      "enable_io": "true",
+      "enable_resource_monitor": "true",
+      "resource_output_path": "/var/log/kylinrca/resources.ndjson",
+      "resource_interval_ms": "5000"
+    },
+    "lock.conf": {
+      "minimum_wait_us": "1000",
+      "average_wait_threshold_us": "1000",
+      "max_wait_threshold_us": "1000",
+      "minimum_waiting_threads": "6",
+      "recovery_windows": "3"
+    },
+    "memory.conf": {
+      "available_trigger_percent": "69.202517908",
+      "available_recovery_percent": "72.758845236",
+      "oom_available_percent": "0"
+    },
+    "syscall.conf": {
+      "min_samples": "20",
+      "error_rate_threshold_percent": "80"
+    }
+  },
+  "instance": {
+    "pid": 7717,
+    "started_ns": 1065232641643,
+    "invocation": "d9a21cac775b4c1f8eb33942b89abd5d",
+    "restarts": 0,
+    "programs": [
+      453,
+      454,
+      455,
+      459,
+      461,
+      462,
+      463,
+      465,
+      466,
+      467,
+      469,
+      470,
+      471,
+      472
+    ],
+    "elapsed_ms": 592.363794,
+    "maps_released": true,
+    "programs_released": true,
+    "after": {
+      "MainPID": "0",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "FragmentPath": "/etc/systemd/system/kylinrcad.service",
+      "InvocationID": ""
+    },
+    "checkpoints": 486,
+    "status_samples": 597,
+    "map_ids": [
+      357,
+      358,
+      359,
+      360,
+      361,
+      363,
+      364,
+      365,
+      366,
+      367,
+      368,
+      369,
+      370,
+      372,
+      374,
+      375,
+      376,
+      377,
+      378,
+      379,
+      380,
+      381,
+      382,
+      383
+    ],
+    "first_free_bytes": 3946213376
+  },
+  "last_report": {
+    "snapshot_id": 7202,
+    "completed_windows": 7201,
+    "window_complete": false,
+    "updated_ns": 15468281024821,
+    "queue_dropped": 0,
+    "pending_events": {
+      "capacity": 65536,
+      "depth": 0,
+      "peak": 2138,
+      "capacity_drops": 0
+    },
+    "final": true
+  },
+  "kernel": {
+    "syscall": {
+      "delta": {
+        "enter": 27633049,
+        "filtered": 24846406,
+        "start_update_fail": 0,
+        "emitted": 2779629,
+        "ringbuf_drop": 0,
+        "thread_exit_cleanup": 7008,
+        "delete_fail": 0
+      },
+      "emitted_per_sec": 193.0289311243352
+    },
+    "cpu": {
+      "delta": {
+        "wakeup_update_fail": 0,
+        "wakeup_miss": 0,
+        "oncpu_update_fail": 0,
+        "oncpu_miss": 0,
+        "requeue_update_fail": 0,
+        "ringbuf_drop": 0,
+        "delete_fail": 0,
+        "bad_runqueue_timestamp": 0,
+        "bad_oncpu_timestamp": 0,
+        "emitted": 2008753
+      },
+      "emitted_per_sec": 139.49611422344555
+    },
+    "lock": {
+      "delta": {
+        "futex_enter": 116609,
+        "wait_enter": 41262,
+        "wait_exit": 41262,
+        "start_update_fail": 0,
+        "start_miss": 0,
+        "delete_fail": 0,
+        "ringbuf_drop": 0,
+        "bad_timestamp": 0,
+        "thread_exit_cleanup": 0,
+        "emitted": 41262
+      },
+      "emitted_per_sec": 2.865403892408778
+    },
+    "io": {
+      "delta": {
+        "issue": 16427,
+        "complete": 16427,
+        "partial": 0,
+        "requeue": 0,
+        "unmatched": 0,
+        "map_update_fail": 0,
+        "map_delete_fail": 0,
+        "ringbuf_drop": 0,
+        "bad_timestamp": 0,
+        "read_fail": 0,
+        "emitted": 16427,
+        "reissue": 0
+      },
+      "emitted_per_sec": 1.140758803271751
+    }
+  },
+  "metrics": {
+    "whole": {
+      "samples": 2880,
+      "duration_s": 14400.061825581,
+      "max_gap_ms": 5000.260992,
+      "missing_estimate": 0,
+      "invalid_reasons": {},
+      "repeated_snapshots": 0,
+      "rss_kib": {
+        "n": 2880,
+        "mean": 14377.743055555555,
+        "p95": 17816,
+        "peak": 26084
+      },
+      "threads": {
+        "n": 2880,
+        "mean": 4.0,
+        "p95": 4,
+        "peak": 4
+      },
+      "fd_count": {
+        "n": 2880,
+        "mean": 70.00243055555555,
+        "p95": 70,
+        "peak": 71
+      },
+      "rss_growth_kib": 6768,
+      "cpu_percent": {
+        "n": 2879,
+        "mean": 3.3336602438851113,
+        "p95": 5.60010039411979,
+        "peak": 15.2000633295439
+      },
+      "enqueue_rate": {
+        "n": 2879,
+        "mean": 336.38748292524343,
+        "p95": 725.804657198163,
+        "peak": 4558.90257986695
+      },
+      "dequeue_rate": {
+        "n": 2879,
+        "mean": 336.38748293166447,
+        "p95": 725.804657198163,
+        "peak": 4558.90257986695
+      },
+      "queue_dropped": 0,
+      "queue_depth": {
+        "n": 2880,
+        "mean": 0.0024305555555555556,
+        "p95": 0,
+        "peak": 4
+      },
+      "pending_dropped": 0,
+      "pending_depth": {
+        "n": 2880,
+        "mean": 5.560416666666667,
+        "p95": 0,
+        "peak": 1051
+      },
+      "events_per_sec": {
+        "syscall": {
+          "n": 2879,
+          "mean": 193.2347748060669,
+          "p95": 580,
+          "peak": 3960.75
+        },
+        "cpu": {
+          "n": 2879,
+          "mean": 139.4562348037513,
+          "p95": 366,
+          "peak": 1162
+        },
+        "lock": {
+          "n": 2879,
+          "mean": 2.8781984485353718,
+          "p95": 6.75,
+          "peak": 271
+        },
+        "io": {
+          "n": 2879,
+          "mean": 1.1386476785921036,
+          "p95": 3.75,
+          "peak": 37.25
+        }
+      },
+      "publish_ms": {
+        "n": 2880,
+        "mean": 40.36041812361111,
+        "p95": 57.837735,
+        "peak": 101.934475
+      },
+      "median": {
+        "cpu_percent": 2.80001948589561,
+        "rss_kib": 15264.0,
+        "threads": 4.0,
+        "fd_count": 70.0,
+        "queue_depth": 0.0,
+        "pending_depth": 0.0
+      }
+    },
+    "baseline": {
+      "samples": 120,
+      "duration_s": 600.000228495,
+      "max_gap_ms": 5000.210228,
+      "missing_estimate": 0,
+      "invalid_reasons": {},
+      "repeated_snapshots": 0,
+      "rss_kib": {
+        "n": 120,
+        "mean": 8194.9,
+        "p95": 8216,
+        "peak": 8224
+      },
+      "threads": {
+        "n": 120,
+        "mean": 4.0,
+        "p95": 4,
+        "peak": 4
+      },
+      "fd_count": {
+        "n": 120,
+        "mean": 70.0,
+        "p95": 70,
+        "peak": 70
+      },
+      "rss_growth_kib": -32,
+      "cpu_percent": {
+        "n": 119,
+        "mean": 3.0974800039834776,
+        "p95": 4.39995779120491,
+        "peak": 6.20005181631305
+      },
+      "enqueue_rate": {
+        "n": 119,
+        "mean": 209.27238876038857,
+        "p95": 449.196669566052,
+        "peak": 2171.40688292554
+      },
+      "dequeue_rate": {
+        "n": 119,
+        "mean": 209.27238876038857,
+        "p95": 449.196669566052,
+        "peak": 2171.40688292554
+      },
+      "queue_dropped": 0,
+      "queue_depth": {
+        "n": 120,
+        "mean": 0.0,
+        "p95": 0,
+        "peak": 0
+      },
+      "pending_dropped": 0,
+      "pending_depth": {
+        "n": 120,
+        "mean": 6.308333333333334,
+        "p95": 0,
+        "peak": 757
+      },
+      "events_per_sec": {
+        "syscall": {
+          "n": 119,
+          "mean": 84.54061624649862,
+          "p95": 352.25,
+          "peak": 1669.66666666667
+        },
+        "cpu": {
+          "n": 119,
+          "mean": 131.0735294117647,
+          "p95": 181,
+          "peak": 344.166666666667
+        },
+        "lock": {
+          "n": 119,
+          "mean": 0.20798319327731107,
+          "p95": 0.25,
+          "peak": 0.25
+        },
+        "io": {
+          "n": 119,
+          "mean": 0.8977591036414564,
+          "p95": 3,
+          "peak": 4.5
+        }
+      },
+      "publish_ms": {
+        "n": 120,
+        "mean": 42.106347125,
+        "p95": 57.885515,
+        "peak": 59.736348
+      },
+      "median": {
+        "cpu_percent": 2.99999580000588,
+        "rss_kib": 8192.0,
+        "threads": 4.0,
+        "fd_count": 70.0,
+        "queue_depth": 0.0,
+        "pending_depth": 0.0
+      }
+    },
+    "end_idle": {
+      "samples": 120,
+      "duration_s": 600.000147816,
+      "max_gap_ms": 5000.192088,
+      "missing_estimate": 0,
+      "invalid_reasons": {},
+      "repeated_snapshots": 0,
+      "rss_kib": {
+        "n": 120,
+        "mean": 14126.266666666666,
+        "p95": 14196,
+        "peak": 14196
+      },
+      "threads": {
+        "n": 120,
+        "mean": 4.0,
+        "p95": 4,
+        "peak": 4
+      },
+      "fd_count": {
+        "n": 120,
+        "mean": 70.0,
+        "p95": 70,
+        "peak": 70
+      },
+      "rss_growth_kib": -76,
+      "cpu_percent": {
+        "n": 119,
+        "mean": 2.8218504893886482,
+        "p95": 4.19996884883105,
+        "peak": 4.3999627358356
+      },
+      "enqueue_rate": {
+        "n": 119,
+        "mean": 169.3848643772039,
+        "p95": 409.797413030891,
+        "peak": 493.99699985742
+      },
+      "dequeue_rate": {
+        "n": 119,
+        "mean": 169.3848643772039,
+        "p95": 409.797413030891,
+        "peak": 493.99699985742
+      },
+      "queue_dropped": 0,
+      "queue_depth": {
+        "n": 120,
+        "mean": 0.0,
+        "p95": 0,
+        "peak": 0
+      },
+      "pending_dropped": 0,
+      "pending_depth": {
+        "n": 120,
+        "mean": 0.058333333333333334,
+        "p95": 0,
+        "peak": 6
+      },
+      "events_per_sec": {
+        "syscall": {
+          "n": 119,
+          "mean": 69.73319327731092,
+          "p95": 343,
+          "peak": 351
+        },
+        "cpu": {
+          "n": 119,
+          "mean": 106.24369747899159,
+          "p95": 136,
+          "peak": 303
+        },
+        "lock": {
+          "n": 119,
+          "mean": 0.42086834733893563,
+          "p95": 0.5,
+          "peak": 8
+        },
+        "io": {
+          "n": 119,
+          "mean": 0.9649859943977592,
+          "p95": 3,
+          "peak": 5.5
+        }
+      },
+      "publish_ms": {
+        "n": 120,
+        "mean": 38.19133823333333,
+        "p95": 57.47573,
+        "peak": 57.908835
+      },
+      "median": {
+        "cpu_percent": 2.79998060341437,
+        "rss_kib": 14116.0,
+        "threads": 4.0,
+        "fd_count": 70.0,
+        "queue_depth": 0.0,
+        "pending_depth": 0.0
+      }
+    }
+  },
+  "trend": [
+    {
+      "end_s": 3000,
+      "samples": 120,
+      "rss_kib": 8002.0,
+      "fd_count": 70.0,
+      "threads": 4.0,
+      "queue_depth": 0.0,
+      "pending_depth": 0.0,
+      "mean_cpu_percent": 3.023531621622098
+    },
+    {
+      "end_s": 6600,
+      "samples": 120,
+      "rss_kib": 15332.0,
+      "fd_count": 70.0,
+      "threads": 4.0,
+      "queue_depth": 0.0,
+      "pending_depth": 0.0,
+      "mean_cpu_percent": 2.835295756780623
+    },
+    {
+      "end_s": 10200,
+      "samples": 120,
+      "rss_kib": 17656.0,
+      "fd_count": 70.0,
+      "threads": 4.0,
+      "queue_depth": 0.0,
+      "pending_depth": 0.0,
+      "mean_cpu_percent": 2.9075670723779563
+    },
+    {
+      "end_s": 14400,
+      "samples": 120,
+      "rss_kib": 14116.0,
+      "fd_count": 70.0,
+      "threads": 4.0,
+      "queue_depth": 0.0,
+      "pending_depth": 0.0,
+      "mean_cpu_percent": 2.8218504893886482
+    }
+  ],
+  "max_consecutive_nonzero_samples": {
+    "queue_depth": 1,
+    "pending_depth": 6
+  },
+  "fd_counts": {
+    "70": 2873,
+    "71": 7
+  },
+  "timeline": [
+    {
+      "phase": "warmup",
+      "start_s": 0.001,
+      "end_s": 180.002
+    },
+    {
+      "phase": "baseline",
+      "start_s": 180.002,
+      "end_s": 780.002
+    },
+    {
+      "phase": "memory",
+      "start_s": 780.105,
+      "end_s": 812.395,
+      "module": "memory",
+      "diagnosis": "MEMORY_PRESSURE",
+      "trigger_ms": 3282.099467,
+      "hit_window": 396,
+      "recovery_ms": 2663.73942,
+      "recovery_window": 404,
+      "start_ns": 1854233626753,
+      "stop_ns": 1871194079700,
+      "pid": 7923,
+      "load_mib": 128
+    },
+    {
+      "phase": "recovery-memory",
+      "start_s": 812.464,
+      "end_s": 842.464
+    },
+    {
+      "phase": "cpu",
+      "start_s": 842.523,
+      "end_s": 873.115,
+      "module": "cpu",
+      "diagnosis": "CPU_HIGH_USAGE",
+      "trigger_ms": 3940.549056,
+      "hit_window": 427,
+      "recovery_ms": 3957.364029,
+      "recovery_window": 435,
+      "start_ns": 1915782430928,
+      "stop_ns": 1932263371360,
+      "pid": 8129
+    },
+    {
+      "phase": "recovery-cpu",
+      "start_s": 873.192,
+      "end_s": 903.192
+    },
+    {
+      "phase": "syscall",
+      "start_s": 903.25,
+      "end_s": 933.949,
+      "module": "syscall",
+      "diagnosis": "SYSCALL_ERROR_BURST",
+      "trigger_ms": 1375.188507,
+      "hit_window": 456,
+      "recovery_ms": 3490.924438,
+      "recovery_window": 465,
+      "start_ns": 1976418829417,
+      "stop_ns": 1992836794038,
+      "pid": 8333
+    },
+    {
+      "phase": "recovery-syscall",
+      "start_s": 934.024,
+      "end_s": 964.025
+    },
+    {
+      "phase": "lock",
+      "start_s": 964.083,
+      "end_s": 994.73,
+      "module": "lock",
+      "diagnosis": "LOCK_CONTENTION",
+      "trigger_ms": 1342.443054,
+      "hit_window": 487,
+      "recovery_ms": 8521.41377,
+      "recovery_window": 498,
+      "start_ns": 2037379326972,
+      "stop_ns": 2053738860605,
+      "bursts": 13,
+      "pid": 8554
+    },
+    {
+      "phase": "recovery-lock",
+      "start_s": 994.807,
+      "end_s": 1024.881
+    },
+    {
+      "phase": "io",
+      "start_s": 1024.972,
+      "end_s": 1056.423,
+      "module": "io",
+      "diagnosis": "IO_LATENCY",
+      "trigger_ms": 5961.026478,
+      "hit_window": 519,
+      "recovery_ms": 6701.252423,
+      "recovery_window": 528,
+      "start_ns": 2098183829413,
+      "stop_ns": 2115201997463,
+      "pid": 8867,
+      "device": "7:1",
+      "write_mib_per_sec": 3.9997500156240235,
+      "runtime_ms": 16001,
+      "write_bytes": 67108864
+    },
+    {
+      "phase": "recovery-io",
+      "start_s": 1056.572,
+      "end_s": 1086.572
+    },
+    {
+      "phase": "mixed-1",
+      "start_s": 1086.63,
+      "end_s": 1106.245,
+      "targets": [
+        {
+          "module": "cpu",
+          "diagnosis": "CPU_HIGH_USAGE",
+          "trigger_ms": 4079.044922,
+          "hit_window": 546,
+          "recovery_ms": 2668.695348,
+          "recovery_window": 554,
+          "start_ns": 2154290216944,
+          "stop_ns": 2171179906458,
+          "pid": 9054
+        },
+        {
+          "module": "syscall",
+          "diagnosis": "SYSCALL_ERROR_BURST",
+          "trigger_ms": 2095.5814,
+          "hit_window": 545,
+          "recovery_ms": 2668.695348,
+          "recovery_window": 554,
+          "start_ns": 2154291283952,
+          "stop_ns": 2171179906458,
+          "pid": 9055
+        }
+      ]
+    },
+    {
+      "phase": "ipc-1",
+      "start_s": 1106.36,
+      "end_s": 1201.39,
+      "success": 1000,
+      "failed": 0,
+      "duration_s": 81.047404257,
+      "same_window": 221
+    },
+    {
+      "phase": "observe-1",
+      "start_s": 1201.497,
+      "end_s": 3000.0
+    },
+    {
+      "phase": "mixed-2",
+      "start_s": 3000.058,
+      "end_s": 3020.596,
+      "targets": [
+        {
+          "module": "cpu",
+          "diagnosis": "CPU_HIGH_USAGE",
+          "trigger_ms": 4225.12888,
+          "hit_window": 1503,
+          "recovery_ms": 3816.060296,
+          "recovery_window": 1511,
+          "start_ns": 4067717428421,
+          "stop_ns": 4084377624384,
+          "pid": 10386
+        },
+        {
+          "module": "syscall",
+          "diagnosis": "SYSCALL_ERROR_BURST",
+          "trigger_ms": 2118.887761,
+          "hit_window": 1502,
+          "recovery_ms": 3816.060296,
+          "recovery_window": 1511,
+          "start_ns": 4067718505265,
+          "stop_ns": 4084377624384,
+          "pid": 10387
+        }
+      ]
+    },
+    {
+      "phase": "ipc-2",
+      "start_s": 3020.711,
+      "end_s": 3111.88,
+      "success": 1000,
+      "failed": 0,
+      "duration_s": 76.908533365,
+      "same_window": 230
+    },
+    {
+      "phase": "observe-2",
+      "start_s": 3111.978,
+      "end_s": 6600.0
+    },
+    {
+      "phase": "mixed-3",
+      "start_s": 6600.058,
+      "end_s": 6620.489,
+      "targets": [
+        {
+          "module": "cpu",
+          "diagnosis": "CPU_HIGH_USAGE",
+          "trigger_ms": 4216.820438,
+          "hit_window": 3303,
+          "recovery_ms": 3790.895558,
+          "recovery_window": 3311,
+          "start_ns": 7667717493522,
+          "stop_ns": 7684302174202,
+          "pid": 11870
+        },
+        {
+          "module": "syscall",
+          "diagnosis": "SYSCALL_ERROR_BURST",
+          "trigger_ms": 2114.015021,
+          "hit_window": 3302,
+          "recovery_ms": 3790.895558,
+          "recovery_window": 3311,
+          "start_ns": 7667718579013,
+          "stop_ns": 7684302174202,
+          "pid": 11871
+        }
+      ]
+    },
+    {
+      "phase": "ipc-3",
+      "start_s": 6620.605,
+      "end_s": 6713.524,
+      "success": 1000,
+      "failed": 0,
+      "duration_s": 78.881155588,
+      "same_window": 228
+    },
+    {
+      "phase": "observe-3",
+      "start_s": 6713.628,
+      "end_s": 10200.0
+    },
+    {
+      "phase": "mixed-4",
+      "start_s": 10200.058,
+      "end_s": 10220.601,
+      "targets": [
+        {
+          "module": "cpu",
+          "diagnosis": "CPU_HIGH_USAGE",
+          "trigger_ms": 4175.344544,
+          "hit_window": 5103,
+          "recovery_ms": 3913.494935,
+          "recovery_window": 5111,
+          "start_ns": 11267717663854,
+          "stop_ns": 11284290750666,
+          "pid": 13368
+        },
+        {
+          "module": "syscall",
+          "diagnosis": "SYSCALL_ERROR_BURST",
+          "trigger_ms": 2078.15549,
+          "hit_window": 5102,
+          "recovery_ms": 3913.494935,
+          "recovery_window": 5111,
+          "start_ns": 11267718771272,
+          "stop_ns": 11284290750666,
+          "pid": 13369
+        }
+      ]
+    },
+    {
+      "phase": "ipc-4",
+      "start_s": 10220.717,
+      "end_s": 10311.592,
+      "success": 1000,
+      "failed": 0,
+      "duration_s": 76.908361059,
+      "same_window": 223
+    },
+    {
+      "phase": "observe-4",
+      "start_s": 10311.912,
+      "end_s": 13800.0
+    },
+    {
+      "phase": "end_idle",
+      "start_s": 13800.0,
+      "end_s": 14400.0
+    }
+  ],
+  "ipc": {
+    "status": {
+      "success": 1000,
+      "failed": 0,
+      "p50_ms": 7.009937,
+      "p95_ms": 9.075489,
+      "p99_ms": 183.390082,
+      "max_ms": 327.098066
+    },
+    "top": {
+      "success": 1000,
+      "failed": 0,
+      "p50_ms": 6.819925,
+      "p95_ms": 8.978933,
+      "p99_ms": 189.059167,
+      "max_ms": 226.913168
+    },
+    "report": {
+      "success": 1000,
+      "failed": 0,
+      "p50_ms": 28.496206,
+      "p95_ms": 170.382849,
+      "p99_ms": 314.168788,
+      "max_ms": 531.568674
+    },
+    "report --format markdown": {
+      "success": 1000,
+      "failed": 0,
+      "p50_ms": 7.287649,
+      "p95_ms": 8.938151,
+      "p99_ms": 16.339193,
+      "max_ms": 297.74121
+    },
+    "max_stdout_bytes": 3060664
+  },
+  "inputs_sha256": {
+    "cpu/result.json": "753f898b2da0e5ab5a0dd5b5f618f94ba076768668e709b65d22998fe655ccd3",
+    "environment.json": "13f3190f981c5f58f6b4f34691b2fa04b248103e52c9b539cd4377389ebb015a",
+    "final.json": "875ef04fae9bfd6371071ef2364fe38aa2134577cb044b7871d4aebaabbc6081",
+    "identity.jsonl": "2f6f62732b87fb58cacebfbc8fcb1ad4980f8b4e061c88241621402587046b66",
+    "installed/cpu.conf": "c0510d5c8a68d86e37d755e28257d1c5a799d10fc06774c5944ae5d99b62d559",
+    "installed/io.conf": "a284ded450fbafd8b275ff912034173a663e1678585baa88372d2a60308a2b1c",
+    "installed/kylinrca.conf": "f677cc61a404a0ec09ff0a2db6eff9d4405859142e6fd296fb36170e8f51ace5",
+    "installed/lock.conf": "12e793ab22b8b055bd6b2ac0783a2d6cf0a9a31109b5e781464d48f35500ad43",
+    "installed/memory.conf": "8084444f50d14c2c090a7a56cfc812217e739de8968d89f7c0fda01ed9fc3e86",
+    "installed/syscall.conf": "49faa9c30572f5792a2a6883624417264808829ba45a5839e41d25cc21889226",
+    "io/result.json": "3bc30200188efec30f1929d7c91daa1456d4a263e48665a912d5655ad493bee7",
+    "ipc-1/ipc/queries.jsonl": "bf122b91df17086d805b8915734f06f3aee633d2131f2fc30deb1406e821e9cc",
+    "ipc-1/result.json": "fda7d067d62d5ce4436cf64ded09248cf4e9af1bcee339905bcf39cf760ced16",
+    "ipc-2/ipc/queries.jsonl": "a0de2ec330c05d6cd1fc0d848b88eb6017073726861f489910cd9c2fe4395b82",
+    "ipc-2/result.json": "a7d01943a973c8fffd4a88383bac55d71d783bb102aa79ba82aaf68b96604428",
+    "ipc-3/ipc/queries.jsonl": "d0456025c4d65ff50b1dd8517dffa24094cc2ea7f39a0b80782d8d63a7a53cd4",
+    "ipc-3/result.json": "6190e75fa022b633e3caa726d4ef1eec9ba631da80f413fbea1bf4c966fec433",
+    "ipc-4/ipc/queries.jsonl": "e7c628a0866eef0db6ef04d079f54fda7821e2e34414eba81685820bcb1cfbf0",
+    "ipc-4/result.json": "d68e6ed63baebd95c2d74b567a9a24d8ff3e40da1add987aac97c851fea3bb03",
+    "lock/result.json": "5036eaddade6e512490558157f4c1b2e1ea85459a2307410ebb6adb63ab86e7f",
+    "memory/result.json": "1467fb0f9435cc78b1c65efd8c2f626cb47ebe000d47ce7db2acc85e2f7204f4",
+    "mixed-1/targets.json": "42fb2dfb712dab4b68f28e0ae5768ae00deea7f8561edd495da6dc14cb03406c",
+    "mixed-2/targets.json": "d2fa2a081d5426033b673a73a062d7c914314b7fb4db0f156cf94bc32d7622d0",
+    "mixed-3/targets.json": "af9b214632aa5d36b5aaffc07425db730a432dc0beee7f3f241c3c6b64f94ae1",
+    "mixed-4/targets.json": "99cd88f88339a1db1efd41fb32016f70f01b2738a3a1081c9106f32b0320a1ca",
+    "reports.jsonl": "0bb3553687a7a29501ec8b5a0cebb66d89fb2112a4fad0b7115e857da591cd80",
+    "resources.ndjson": "9633cb69d2e08c8a5729dea1fab5f1f1247b0f8cc3095ff6dd90b6494bc5fe10",
+    "results.json": "a40a230e8a523da3e77b685ea1baf1206ebf8c720b453f4e20d8ca77c685f1f3",
+    "status.jsonl": "f23f74e36b7b0ea8f8d50c3bca247ea507e210d8657c19db03588d4844132031",
+    "stop.log": "0bcf71682f8af78b6b92f45070a3459885fa073812f48a6fb642095361789cb4",
+    "syscall/result.json": "1c8e718bf749201eea6ee0cf37aba150466bc77751757debbb57c902fd36652d"
+  }
+}

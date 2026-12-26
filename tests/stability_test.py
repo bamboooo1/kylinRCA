@@ -1,6 +1,8 @@
 """不用启动服务，用可控的时间线检查长稳验收能否识别异常。"""
 
 import io
+import json
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import sys
 import unittest
@@ -8,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import check_stability as checks
+import check_pi_endurance as endurance
 
 
 class StabilityTest(unittest.TestCase):
@@ -49,6 +52,90 @@ class StabilityTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "实例变化"):
                     checks.checkpoint(log, (5, 10), "baseline")
                 self.assertIn("baseline", log.getvalue())
+
+
+class PiEnduranceTest(unittest.TestCase):
+    def setUp(self):
+        """为每次验收准备独立的报告文件与双空闲区间，避免依赖真实设备和 root 权限。"""
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.output = Path(folder.name)
+        self.path = self.output / "diagnoses.ndjson"
+        self.instance = dict(pid=10, started_ns=5, baseline=dict(modules={"cpu": True}))
+
+    def report(self, number):
+        """构造本实例的一条完整报告，便于模拟分段写入和文件改名。"""
+        row = dict(syscall=dict(since_ns=5), snapshot_id=number, completed_windows=number,
+                   window_complete=True, updated_ns=number, queue_dropped=0, pending_events={}, final=False)
+        return json.dumps(dict(type="daemon_report", data=row)) + "\n"
+
+    def test_concurrent_rotation(self):
+        """读取旧归档第一行时再次轮转，验证已打开的后续文件不会随路径改变而重复读取。"""
+        self.path.write_text("旧实例\n")
+        log = endurance.ReportLog(self.path)
+        with self.path.open("a") as stream:
+            stream.write(self.report(1))
+        archive = self.output / "diagnoses.ndjson.1"
+        self.path.rename(archive)
+        self.path.write_text(self.report(2))
+        loads = json.loads
+
+        def rotate(line):
+            """模拟轮转与解析并发，第三个窗口先只写半行，下轮补齐后才应被计入。"""
+            if not log.rows:
+                archive.rename(self.output / "diagnoses.ndjson.2")
+                self.path.rename(archive)
+                self.path.write_text(self.report(3)[:10])
+            return loads(line)
+
+        with patch.object(json, "loads", side_effect=rotate):
+            log.collect(self.instance, io.StringIO(), self.output)
+        log.collect(self.instance, io.StringIO(), self.output)
+        self.assertEqual(len(log.rows), 2)
+        with self.path.open("a") as stream:
+            stream.write(self.report(3)[10:])
+        log.collect(self.instance, io.StringIO(), self.output)
+        self.assertEqual([r["snapshot_id"] for r in log.rows], [1, 2, 3])
+        self.assertEqual(log.rotations, 2)
+
+    def test_invalid_reports(self):
+        """全新安装没有历史文件时仍需检查首窗和实例，不能把重启或丢窗当成新起点。"""
+        log = endurance.ReportLog(self.path)
+        self.path.write_text(self.report(2))
+        with self.assertRaisesRegex(ValueError, "丢窗"):
+            log.collect(self.instance, io.StringIO(), self.output)
+        with self.assertRaisesRegex(ValueError, "实例变化"):
+            log.collect(dict(started_ns=6), io.StringIO(), self.output)
+
+    def test_endurance_limits(self):
+        """短测只验证流程，不能充当四小时结果。缺样、服务被替换和容量丢弃均需报错。"""
+        ns = checks.NS
+        result = dict(instance=self.instance, start_ns=0, end_ns=40 * ns, period_ms=5000, preflight=True,
+                      phases=[dict(phase="baseline", start_ns=0, end_ns=15 * ns),
+                              dict(phase="end_idle", start_ns=25 * ns, end_ns=40 * ns)])
+        rows = [dict(pid=10, started_ns=5, monotonic_ns=t*ns, queue_sampled_ns=t*ns,
+                     snapshot_id=t, snapshot_ns=t*ns, published_ns=t*ns, rss_kib=1024+t,
+                     threads=4, fd_count=8, cpu_percent=0, queue_depth=0, total_enqueued=t,
+                     total_dequeued=t, queued_ticks=0, queue_peak_depth=2, pending_depth=0,
+                     pending_peak=1, queue_dropped=0, pending_dropped=0, enqueue_rate=1,
+                     dequeue_rate=1, events_per_sec={"cpu": 1}) for t in range(2, 40, 5)]
+
+        def analyze(samples):
+            """按安装版格式写入本轮增量，直接调用正式统计逻辑复核判定。"""
+            (self.output / "resources.ndjson").write_text("".join(json.dumps(r) + "\n" for r in samples))
+            endurance.analyze(result, self.output)
+
+        analyze(rows)
+        self.assertEqual(result["rss_delta_kib"], 25)
+        with self.assertRaisesRegex(ValueError, "缺口"):
+            analyze(rows[:4] + rows[5:])
+        with self.assertRaisesRegex(ValueError, "其他实例"):
+            analyze(rows[:-1] + [dict(rows[-1], started_ns=6)])
+        with self.assertRaisesRegex(ValueError, "容量丢弃"):
+            analyze(rows[:-1] + [dict(rows[-1], pending_dropped=1)])
+        result["preflight"] = False
+        with self.assertRaisesRegex(ValueError, "不足四小时"):
+            analyze(rows)
 
 
 if __name__ == "__main__":
