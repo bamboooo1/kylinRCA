@@ -258,6 +258,8 @@ Syscall 将过滤、起点写入失败、正常上报、退出清理与环预留
 独立模式每场运行一个候选进程，安装模式全程只观察既有实例并复制本轮新增的资源记录。
 取证按同一实例和快照核对，资源汇总分别使用进程、队列和公共窗口时钟。
 负载及临时镜像由测试工具回收，已安装服务仍由 systemd 管理。
+[#74 三轮对照](docs/w7-comparison.md) 用 `benchmark_matrix.py` 轮换基线和两种候选预设，
+用 `benchmark_compare.py` 离线复核同一平台的原始记录。每次运行独立计算差分，再按场景统计轮间波动。
 
 - 模块单测直接链接正式 Collector 或 Analyzer。CPU 的 Analyzer 与 Report 由 `kylinrca_cpu_analysis`
   编译一次，生产和测试共用。Memory 单测直接链接自身采样和分析库。

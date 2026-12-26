@@ -2,7 +2,8 @@
 
 [Issue #74](https://github.com/bamboooo1/kylinRCA/issues/74) 的第一阶段交付采集工具、逐轮记录和字段说明。
 正式基线分别在 Ubuntu x86_64 和 Raspberry Pi 3 ARM64 上原生采集。同一组对照固定被测 SHA、工具版本、
-编译方式、启用模块、测试参数和场景顺序。WSL 和仅启用 Memory 的冒烟结果单独标注，不替代双平台数据。
+编译方式、启用模块、测试参数和场景顺序。本次[第二阶段对照](w7-comparison.md)经约定使用 WSL Ubuntu
+作为 x86_64 端，单独标明与原生环境的差异。仅启用 Memory 的冒烟结果不参与性能对照。
 
 ## 选择入口
 
