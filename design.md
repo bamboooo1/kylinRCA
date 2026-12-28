@@ -7,24 +7,33 @@ kylinRCA 在 Linux 上采集 Syscall、CPU、Lock、I/O 与 Memory，按窗口�
 ## 总体数据流
 
 ```mermaid
-flowchart LR
-    Config["公共配置与模块规则"] --> Main["daemon 主线程"]
-    Main --> Probe["BpfProbe 加载、配置和挂载"]
-    Probe --> Kernel["四类 eBPF 探针"]
-    Kernel --> Ring["RingBufferConsumer"]
+flowchart TB
+    Config["公共配置与模块规则"] --> Probe
+    subgraph Main["daemon 主线程"]
+        Probe["能力预检、加载和挂载"]
+        Ring["RingBufferConsumer 接收事件"]
+        Sampler["定时采样与窗口时钟"] --> Tick["AnalysisTick"]
+    end
+    Probe --> Kernel["内核 eBPF 探针"]
+    Kernel -->|RingBuffer| Ring
+    Kernel -->|CPU 运行时间与 I/O 健康 Map| Sampler
+    Proc["procfs"] -->|CPU 与 Memory| Sampler
     Ring --> Queue["EventQueue"]
-    Main --> Sampler["CPU procfs 与 runtime Map、I/O 健康、Memory procfs"]
-    Sampler --> Tick["AnalysisTick"]
     Tick --> Queue
-    Queue --> Worker["worker 和五类 Analyzer"]
-    Worker --> Report["模块 report 转换统计、热点与 Diagnosis"]
+    subgraph Worker["分析线程"]
+        Analyze["五类分析器按窗口聚合"] --> Report["生成统计、热点与诊断"]
+    end
+    Queue -->|按入队顺序取出| Analyze
     Report --> Store["SnapshotStore 发布只读快照"]
-    Report --> NDJSON["daemon 标准输出"]
-    Queue --> Resources
-    Store --> Resources["可选资源线程读取进度和本进程 procfs"]
+    Report -->|发布后写入| NDJSON["daemon 标准输出"]
+    Queue -.->|队列计数| Resources["资源采样线程（可选）"]
+    Store -.->|分析进度| Resources
+    Proc -.->|本进程资源| Resources
     Resources --> Records["独立资源 NDJSON"]
     Store --> Socket["Unix Socket 接待线程"]
-    Socket --> CLI["kylinrca_client"]
+    CLI["kylinrca_client"] -->|单次查询| Socket
+    Socket -->|单行 JSON| CLI
+    CLI --> Output["JSON 或 Markdown 正文"]
 ```
 
 | 位置 | 职责与调用方向 |
@@ -63,8 +72,9 @@ flowchart LR
    以便请求开始被观察时已经可以取得完成记录。
 3. CPU 采样器建立基线，主线程创建初始快照，依次启动 Socket 接待、可选的资源采样线程和分析 worker，输出 Ready。
    主线程在公共窗口、CPU 采样、Memory 采样的最近期限醒来，轮询最多等待 100ms。
-   同时到期时先采样和读取 I/O 健康，再排空已可读事件，把 `AnalysisTick` 排在事件之后。
-   单独到期的采样只更新分析器。CPU 做差前也会排空事件以关联调度证据。
+   主线程先完成到期采样，公共窗口到期时还读取已启用的 I/O 健康计数。
+   若公共窗口或 CPU 采样到期，投递 `AnalysisTick` 前先排空已可读事件，让 worker 先处理采样期间的调度证据。
+   仅采样到期时只更新分析器，等公共窗口结束才发布结果。
 4. worker 独占公共分析窗口，起点为 `started_ns`，长度为 `window_ms`。按固定边界逐窗
    调用模块结算，更新 `completed_windows` 并发布同批结果。采集端只安排唤醒，无权封窗。
    例如 5 秒一窗，首次在第 16 秒醒来，先后发布 [0,5)、[5,10)、[10,15) 三窗，剩余部分继续积累。
@@ -155,7 +165,23 @@ daemon 在解析配置前忽略 SIGPIPE，让写入方按用途处理失败。st
 
 ### Socket 发送
 
+CLI 每次连接只发一条以换行结尾的请求。接待线程读取快照并返回一行 JSON，随后关闭连接。
+CLI 收齐整行后检查命令回显和响应状态。选择 Markdown 时，它发送 `report-markdown`，再从 JSON 的
+`data.markdown` 解码正文。请求和响应的分段、超时及错误处理见[最小协议](docs/daemon_socket.md#最小协议)。
+
 接待线程持有一次读取的只读快照，使用 sendmsg 分段发送协议头、正文与行尾。短写只推进本地游标，所有分段共用一秒期限。慢读期间 worker 仍可发布下一窗，代价是旧快照保留到本次发送结束。详见[发送对照](docs/w7-ipc.md)。
+
+### 设计取舍与瓶颈
+
+| 设计 | 收益与限制 |
+| --- | --- |
+| 单个 worker 顺序处理 | 避免多个线程同时修改窗口状态。报告写入变慢也会拖慢出队，队列满后丢弃新事件。排查时要分别检查内核环、普通队列和跨窗暂存的丢弃。 |
+| 单个接待线程读取快照 | 查询无需访问分析器，慢客户端仍会推迟后续请求。连续查询可能跨窗，比较结果前要核对快照编号。 |
+| 统一窗口、独立采样 | 同一批报告便于对照五类证据。拉长窗口能降低发布频率，也会推迟告警可见时间。同窗出现的热点和告警仍需结合责任对象与采样有效性判断。 |
+
+[W7 对照](benchmark.md)中，WSL 的一次突发让普通队列达到 4096 条并丢弃 3806 条事件，内核环和跨窗暂存均未丢弃。
+树莓派从 full 切到 embedded 后，I/O 场景的首次告警时间中位数从 2826 ms 增至 6011 ms。
+两种预设同时改变了窗口和资源预算，不能单凭这组结果推算某个参数的独立影响。
 
 ## CPU
 

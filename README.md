@@ -1,14 +1,22 @@
 # kylinRCA
 
-面向 Linux 的 eBPF 异常观测与根因分析工具。统一 daemon 支持 Syscall、CPU、Lock、I/O 和 Memory，
-客户端通过 Unix Socket 查看采样状态、热点及 JSON/Markdown 诊断。源码分工与数据流见 [架构说明](design.md)。
+面向 Linux 的系统监控与根因分析工具。`kylinrcad` 结合 eBPF 和 procfs，在同一时间窗口内分析
+系统调用异常、CPU 占用与排队、锁竞争、块设备 I/O 延迟和内存压力。
+通过本机 Unix Socket，可以先查采集是否正常，再定位热点线程、进程或设备，最后用 JSON 或 Markdown
+核对告警证据和恢复情况。各模块的判断依据见[架构说明](design.md)。
 
 ## 构建
 
-Ubuntu 上准备带 BPF 后端的 Clang、libbpf 开发包和其他构建依赖：
+以下命令适用于 Ubuntu 24.04 通用内核。`bpftool` 由 `linux-tools-common` 和与内核匹配的
+`linux-tools` 包提供。其他发行版若已能运行 `bpftool version`，可跳过这两个包。
 
 ```bash
-sudo apt install -y git make cmake g++ clang llvm bpftool libbpf-dev libelf-dev zlib1g-dev pkg-config python3
+sudo apt update
+sudo apt install -y git make cmake g++ clang llvm libbpf-dev libelf-dev zlib1g-dev pkg-config python3
+sudo apt install -y linux-tools-common "linux-tools-$(uname -r)"
+bpftool version
+git clone https://github.com/bamboooo1/kylinRCA.git
+cd kylinRCA
 bash scripts/gen_vmlinux.sh
 cmake -S . -B build
 cmake --build build -j4
@@ -27,6 +35,32 @@ cmake -S . -B build-core -DKYLINRCA_CORE_ONLY=ON
 cmake --build build-core -j4
 ctest --test-dir build-core --output-on-failure
 ```
+
+构建选项决定生成哪些探针。运行时的 `full` 和 `embedded` 预设调整资源预算与窗口参数，
+两种预设的开销和告警延迟对照见[实测报告](benchmark.md)。
+
+## 快速上手
+
+构建后可用普通用户试跑 Memory，无需安装服务或挂载探针。两个终端都从仓库根目录操作，
+Core-only 构建请将 `build` 换为 `build-core`。在第一个终端启动采集并保持运行。
+
+```bash
+./build/kylinrcad --config config/memory-only.conf.example
+```
+
+看到 `[daemon] Ready` 后，在第二个终端查询。先确认 `status` 的 `data.modules.memory` 为
+`true`，若 `data.completed_windows` 仍为 0，等一秒再查，首个窗口结束后再看热点和报告。
+
+```bash
+./build/kylinrca_client --socket /tmp/kylinrca-memory.sock status
+./build/kylinrca_client --socket /tmp/kylinrca-memory.sock top
+./build/kylinrca_client --socket /tmp/kylinrca-memory.sock report
+./build/kylinrca_client --socket /tmp/kylinrca-memory.sock report --format markdown
+```
+
+`top` 的 `data.memory.items` 按进程 RSS 从高到低排列。空闲时报告可能显示“当前无告警”。
+核对两种格式时，确认 JSON 的 `data.snapshot_id` 与 Markdown 的快照编号相同。
+在第一个终端按 Ctrl+C，daemon 输出最终报告并移除 Socket。
 
 ## 安装为 systemd 服务
 
@@ -75,7 +109,9 @@ sudo python3 scripts/service.py uninstall
 `window_diagnoses` 保留窗内确认的采样异常，
 包括已经恢复的 OOM 风险。长窗口会增加告警可见延迟。详见[窗口与数据流](design.md#启动窗口与查询)。
 
-在第一个终端启动正式 daemon。完整示例默认启用四类 BPF 模块和 Memory。旧配置省略 enable_memory 时也会开启，需关闭请显式设为 false。
+如果 systemd 服务已启动，直接用 `sudo /usr/local/bin/kylinrca_client` 执行下方查询。
+手动运行时，在第一个终端启动 daemon。完整示例默认启用四类 BPF 模块和 Memory。
+旧配置省略 `enable_memory` 时也会开启，需关闭请显式设为 `false`。
 
 ```bash
 sudo ./build/kylinrcad --config config/kylinrca.conf.example
@@ -94,13 +130,6 @@ sudo ./build/kylinrca_client report --format markdown
 默认 Socket 是 `/run/kylinrca/kylinrca.sock`，修改 `socket_path` 时须向客户端传入相同的 `--socket`。
 用 Ctrl+C 或 SIGTERM 正常结束采集。报告及协议详见 [Socket 查询](docs/daemon_socket.md)，配置项见 [模块配置](docs/module_configuration.md)。
 
-只运行 Memory 时可以用普通用户启动，在另一终端使用同一个 Socket 路径：
-
-```bash
-./build/kylinrcad --config config/memory-only.conf.example
-./build/kylinrca_client --socket /tmp/kylinrca-memory.sock status
-```
-
 默认严格启动。Core-only 请显式设置 `enable_lock=false` 和 `enable_io=false`，树莓派部署脚本已按此配置。
 需要跨内核运行时，可在公共配置写入 `allow_module_fallback=true`。例如运行内核没有可用 BTF 时，
 保留已请求的 procfs Memory，`status` 列出跳过的探针及原因。权限、对象和加载错误仍会中止启动。
@@ -108,6 +137,7 @@ sudo ./build/kylinrca_client report --format markdown
 
 ## 验收
 
+- [W8 Ubuntu 安装版回归](docs/w8-ubuntu.md) 记录干净虚拟机的构建、同一服务的五类异常与恢复、重启卸载和日志轮转复测。
 - [W7 最终性能与树莓派长稳报告](benchmark.md) 汇总双平台对照、五模块能力、内核成本、IPC 和安装版四小时验收。
 - [W7 内核资源与事件核对](docs/w7-bpf.md) 说明预设容量、突发专项和 Benchmark 的 `--kernel-metrics`。
 - [W7 用户态分析管线与 embedded 对照](docs/w7-embedded.md) 提供[五模块部署示例](config/embedded.conf.example)、离线回放数据和单因素实采命令。
