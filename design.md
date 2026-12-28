@@ -267,6 +267,9 @@ Syscall 将过滤、起点写入失败、正常上报、退出清理与环预留
   两种格式、窗口边界、同时查询和退出清理。
 - `kylinrca_probe_capture` 是原始事件专项工具，复用探针与接收设施。Lock 专项可将同一次原始事件和 tick
   交给正式 worker 回放校验。Syscall PID 专项独立控制两次自过滤状态。
+- [W7 树莓派验收](benchmark.md)由 `scripts/check_pi_endurance.py` 在空闲设备临时安装候选构建。
+  计时期间只连接同一服务。独立读取线程在诊断文件轮转前后按实例和快照编号取证，停机再核对唯一尾窗。
+  短测与四小时记录使用不同目录，失败后不能续接。
 - `scripts/check_stability.py` 从 systemd 启动已安装且原本停止的服务，持续核对 MainPID、启动时间和重启计数。
   它用安装版 CLI 匹配负载，按本轮身份筛选资源记录，停机后检查最终报告和探针释放。验收口径见
   [Ubuntu 稳定性验收](docs/w6-stability/README.md)。
