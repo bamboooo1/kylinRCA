@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <sys/prctl.h>
 #include <thread>
 #include <utility>
 #include <unistd.h>
@@ -51,6 +52,9 @@ int main(int argc, char** argv)
         ThreadCpuStatSample previous_process;
         require(read_system_cpu_stat(previous_system), "cannot read /proc/stat");
         require(read_process_cpu_stat(pid, previous_process), "cannot read own /proc/<pid>/stat");
+        // 更名不改变进程身份。让下一次真实采样覆盖 comm 内的空格、右括号和换行。
+        constexpr char task_name[] = "cpu )\nworker";
+        require(prctl(PR_SET_NAME, task_name) == 0, "无法设置测试线程名");
         ThreadCpuStatSample missing;
         require(!read_process_cpu_stat(std::numeric_limits<int>::max(), missing),
                 "missing process stat accepted");
@@ -61,7 +65,8 @@ int main(int argc, char** argv)
             CpuStatSample system;
             ThreadCpuStatSample process;
             require(read_system_cpu_stat(system), "cannot read next /proc/stat");
-            require(read_process_cpu_stat(pid, process) && process.pid == pid && process.tid == pid &&
+            require(read_process_cpu_stat(pid, process) && process.comm == task_name &&
+                    process.pid == pid && process.tid == pid &&
                     process.starttime_ticks == previous_process.starttime_ticks &&
                     process.sampled_at_ns > previous_process.sampled_at_ns, "invalid process stat sample");
 

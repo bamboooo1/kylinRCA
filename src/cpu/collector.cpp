@@ -31,14 +31,14 @@ bool is_decimal_name(const std::string& name)
     return true;
 }
 
-// 线程与进程的 stat 字段相同，由调用方提供路径。comm 可能含空格和右括号，须先定位字段边界。
+// 进程和线程共用 stat 格式。comm 可含空格、右括号和换行，须读到文件末尾再定位最后的右括号。
+// 条目已消失、内容不完整或 TID 不符时返回 false，采样器跳过该条目。
 bool read_task_cpu_stat(const std::string& path, int pid, int tid, ThreadCpuStatSample& sample)
 {
     std::ifstream file(path);
     std::string line;
 
-    if (!file.is_open() ||
-        !std::getline(file, line))
+    if (!std::getline(file, line, '\0'))
         return false;
 
     const std::size_t left_paren = line.find('(');

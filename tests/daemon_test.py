@@ -853,7 +853,7 @@ class ClientErrorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertIn("用法：", result.stdout)
-        for field in ("kylinrca_client", "status", "top", "report", "--socket", "/run/kylinrca/kylinrca.sock"):
+        for field in ("kylinrca_client", "status", "top", "RSS", "report", "--socket", "/run/kylinrca/kylinrca.sock"):
             self.assertIn(field, result.stdout)
         for args in ((), ("unknown",), ("status", "--socket"), ("status", "report"),
                      ("--socket", "", "top"), ("--socket", "测" * 36, "status"),

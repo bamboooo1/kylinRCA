@@ -30,7 +30,7 @@ void print_usage(std::ostream& output)
     output << "用法：kylinrca_client [--socket PATH] <status|top|report> [--format json|markdown]\n"
            << "      kylinrca_client --help\n"
            << "  status  查看守护进程的运行状态和已启用的模块\n"
-           << "  top     查看最近一个统计周期内排名靠前的系统调用、线程、锁和设备\n"
+           << "  top     查看最近一个窗口的系统调用、CPU 线程、锁、I/O 设备和进程 RSS 热点\n"
            << "  report  查看最新的分析报告\n"
            << "  --format json|markdown  选择 report 的输出格式（默认 json）\n"
            << "  --socket PATH  指定 Unix Socket 路径（默认：" << Options{}.socket_path << "）\n";
@@ -93,12 +93,9 @@ struct QuerySocket {
 
     ~QuerySocket() { close(fd); }
 
-    /*QuerySocket a;
-      QuerySocket b = a; // 拷贝构造：用 a 创建一个新对象，编译报错
-      QuerySocket c;
-      c = a;            // 拷贝赋值：把 a 赋给已经存在的 c，编译报错*/
-    QuerySocket(const QuerySocket&) = delete; // 禁止调用拷贝构造函数
-    QuerySocket& operator=(const QuerySocket&) = delete; // 禁止调用拷贝赋值运算符
+    // 每个描述符只由一个对象负责关闭。
+    QuerySocket(const QuerySocket&) = delete;
+    QuerySocket& operator=(const QuerySocket&) = delete;
 };
 
 // 连接成功后发送命令和行尾。短写从已发送位置继续，发送失败通过异常交给主函数报告。
@@ -124,10 +121,6 @@ std::string receive_response(int fd)
     std::string response;
     char buffer[16384];
     for (;;) {
-        /*假设你查 status，daemon 返回的 JSON 分成两次收到。
-        `chunk` 是这一次收到的片段，`response` 是到目前为止拼起来的内容。
-        最终返回的 response 是下面这个字符串，末尾的 \n 已经去掉了。
-        {"ok":true,"command":"status","data":{"state":"running"}}*/
         const auto received = recv(fd, buffer, sizeof(buffer), 0);
         if (received < 0 && errno == EINTR)
             continue;
@@ -214,15 +207,12 @@ std::string decode_markdown(std::string_view encoded)
 void print_response(std::string_view response, const std::string& command, bool markdown)
 {
     constexpr std::string_view error_prefix = "{\"ok\":false,\"error\":\"";
-    if (response.substr(0, error_prefix.size()) == error_prefix && //开头是 {"ok":false,"error":"。
-        response.size() > error_prefix.size() + 2 && //开头和结尾之间至少有一个字符，也就是错误内容。
-        response.substr(response.size() - 2) == "\"}") //末尾两个字符是"}。
-        { 
-        const auto error = response.substr(error_prefix.size(), response.size() - error_prefix.size() - 2); //提取出 unknown_command
+    if (response.substr(0, error_prefix.size()) == error_prefix &&
+        response.size() > error_prefix.size() + 2 && response.substr(response.size() - 2) == "\"}") {
+        const auto error = response.substr(error_prefix.size(), response.size() - error_prefix.size() - 2);
         throw std::runtime_error("服务端返回错误: " + std::string(error));
     }
 
-    //成功响应的预期开头：{"ok":true,"command":"status","data":{
     const std::string success_prefix = "{\"ok\":true,\"command\":\"" + command + "\",\"data\":{";
     if (response.substr(0, success_prefix.size()) != success_prefix ||
         response.size() < success_prefix.size() + 2 || response.substr(response.size() - 2) != "}}")
@@ -244,15 +234,6 @@ void print_response(std::string_view response, const std::string& command, bool 
 // 客户端入口负责串起参数、查询和输出。成功返回 0，查询或输出失败返回 1，参数错误返回 2。
 int main(int argc, char* argv[])
 {
-    /*
-    比如你在终端输入：./build/kylinrca_client --socket /tmp/demo.sock top
-    解析出来的 options 就相当于：
-    Options options{
-    "top",            // command，要执行的查询
-    "/tmp/demo.sock", // socket_path，要连接的 Socket 路径
-    false             // help，是否显示帮助
-    };
-    */
     // 管道读端提前关闭时，让写入失败交给下面的输出检查，避免进程被 SIGPIPE 直接终止。
     std::signal(SIGPIPE, SIG_IGN);
     try {
