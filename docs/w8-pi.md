@@ -1,6 +1,6 @@
 # W8 · #91 发布验收
 
-**状态**　Ubuntu x86_64 开发机回归已完成。树莓派 ARM64 原生构建、安装版场景和卸载待实测。W7 四小时记录只作历史参考。
+**2026-12-28 通过。** 树莓派 ARM64 双模式构建、安装升级、五类独立场景、混合负载和卸载均通过。见[实机摘要及 22 份证据的 SHA-256](w8-pi.json)。本轮为发布前短测，四小时长稳数据来自 W7。
 
 ## 在 Pi 上开始前
 
@@ -30,15 +30,41 @@ bash scripts/check_pi_release.sh
 
 W8 的场景门槛为至少四类。自动短测按五类执行，任一步失败都会停止并保留证据；不能把跳过项、另一实例的数据或核心版结果补入本轮。若有一项受平台限制，单列原因、已通过的完整场景和剩余清理检查，交叉复核后再决定是否满足里程碑。短测不计入 W7 的四小时时长。
 
-## 回填表
+## ARM64 实测结果
 
-| 项目 | ARM64 实测 |
-|---|---|
-| 提交 SHA、机型、系统、内核与 BTF | 待测 |
-| 核心版 / 完整版 CTest、升级、重启、卸载 | 待测 |
-| CPU、Syscall、Memory、Lock、I/O 各自的目标、告警和恢复窗口 | 待测 |
-| mixed、IPC、重启次数、丢弃、尾窗、资源释放 | 待测 |
-| 失败原因、复测目录、结论 | 待测 |
+2026-12-28，在 Raspberry Pi 3 Model B Plus Rev 1.3 上测试提交 `d502df7e42f7db52bd9b4589c33ca3607f1ce974`。系统为 Debian 13（aarch64），使用 GCC 14.2、Clang 19.1.7 和 libbpf 1.5.0。
+
+原厂内核 `6.18.39+rpt-rpi-v8` 缺少 BTF，`bash scripts/build_arm64.sh` 按预期返回 2。通过已配置的 tryboot 临时启动 `6.18.60-v8-kylinrca-btf+`，默认启动配置未改动。在 `~/kylinRCA-w8/candidate` 执行 `JOBS=2 bash scripts/check_pi_release.sh`，两个构建均使用 `-O2`。
+
+### 构建和安装
+
+- Core-only 的 CTest 通过 35/35（58.94 秒），完整构建通过 35/35（57.82 秒）。离线升级到完整版后 Lock 对象内容匹配，升级和卸载均保留六份配置。
+- 正式服务重装保留配置。手动重启耗时 514.225 ms，PID 从 4831 变为 4863，随后停止耗时 532.623 ms。两个实例均无自动重启，各有且只有一个尾窗，Syscall 和 CPU 实采通过。
+
+### embedded 同实例短测
+
+另行启动完整安装版，启用五模块，公共窗 2 秒。北京时间 17:16:20 至 17:22:03，单调时钟计时 343.522 秒。23 次核对中，systemd 的 MainPID 与 CLI 返回的 PID 均为 5272，`started_ns`、`InvocationID` 保持不变，自动重启 0 次。
+
+下表记录首次观测到诊断和恢复的快照编号。触发耗时从加载开始算起，恢复耗时从停载算起，均包含轮询等待。Memory 为系统级告警，表内 PID 标识施压进程。最后两行来自同一轮混合负载。
+
+| 场景 | 负载目标 | 诊断 | 命中 → 恢复快照 | 触发耗时（ms） | 恢复耗时（ms） |
+|---|---|---|---|---:|---:|
+| Memory | PID 5380，128 MiB | `MEMORY_PRESSURE` | 19 → 28 | 3301.2 | 4647.7 |
+| CPU | PID 5597 | `CPU_HIGH_USAGE` | 36 → 45 | 3307.1 | 4578.7 |
+| Syscall | PID 5803 | `SYSCALL_ERROR_BURST` | 52 → 61 | 1473.3 | 3294.9 |
+| Lock | PID 6013 | `LOCK_CONTENTION` | 69 → 80 | 1934.4 | 7451.0 |
+| I/O | PID 6309，设备 7:1 | `IO_LATENCY` | 88 → 97 | 5693.5 | 6079.0 |
+| 混合 CPU | PID 6519 | `CPU_HIGH_USAGE` | 102 → 110 | 4877.9 | 3850.1 |
+| 混合 Syscall | PID 6520 | `SYSCALL_ERROR_BURST` | 101 → 110 | 2630.1 | 3850.1 |
+
+- IPC 查询 1,000/1,000 成功，`status`、`top`、`report` 和 `report --format markdown` 各 250 次。
+- 每 5 秒采样，共 69 份，估计缺失 0 份。报告轮转 37 次，共 174 份报告，含唯一尾窗。队列与待处理项峰值分别为 1,401 和 1,025，丢弃均为 0。四个 eBPF 探针的 `ringbuf_drop` 均为 0。
+- 停止耗时 706.782 ms，14 个 BPF 程序和 23 张 Map 均释放。卸载后服务状态为 `not-found`、`inactive`，MainPID 为 0，安装清单、守护程序和 Socket 均已移除，六份原配置的 SHA-256 全部恢复。
+- 另用同一构建模拟部分挂载失败，检查前后无新增程序、Map 或 Link。恢复后五模块均能采样，守护进程正常退出并清除 Socket。
+
+### 证据与排查
+
+本次原始记录在树莓派 `~/kylinrca-w8-BCDGPDOD/`，部分挂载失败与恢复的补测记录在其 `attach-check/` 下。[摘要](w8-pi.json)中 `sha256` 的路径均相对此目录，22 份文件已逐一复核。原厂内核预检日志与测试前配置、历史日志备份分别在 `~/kylinRCA-w8/stock-preflight.log` 和 `~/kylinRCA-w8/before.tar`，未提交仓库。
 
 若失败，先查 `run.log` 末尾及对应阶段的 `results.json`、`failure.log`。启动失败先查 [Pi 能力矩阵](pi_capability.md) 和 journal；中断后核对服务状态、配置备份与清单再重试。不要将完整原始日志或本机配置提交仓库。
 
@@ -54,4 +80,4 @@ W8 的场景门槛为至少四类。自动短测按五类执行，任一步失�
 | 降级与缺依赖 | Core-only 严格拒绝可选探针，允许降级时只保留 Syscall、CPU、Memory。在私有挂载空间遮蔽 BTF 后，构建返回 2，已构建程序显式降级仅保留 Memory | `core-reject/`、`core-fallback/`、`missing/stock/` |
 | 隔离安装和实际运行 | 两种构建均重复试装，使用独立的临时 systemd 单元运行安装产物；重启后 PID 更新，CLI 与 MainPID 一致，每代一个尾窗，停机清除 Socket，卸载保留配置和报告 | `installed-UtpR2q7p/full/`、`installed-UtpR2q7p/core/` |
 
-本机有已有安装，保留其原状。试装使用 `--root`，临时单元未替代系统的 `kylinrcad.service`。上述结果不涵盖本机正式单元的全局安装与卸载，也不代表 Pi 上已经通过。
+开发机保留了原有服务。试装使用 `--root` 和临时单元，未替换开发机的 `kylinrcad.service`。树莓派正式单元的安装与卸载结果见上文。
