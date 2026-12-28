@@ -137,6 +137,7 @@ sudo ./build/kylinrca_client report --format markdown
 
 ## 验收
 
+- [W8 Ubuntu 安装版回归](docs/w8-ubuntu.md) 记录干净虚拟机的构建、同一服务的五类异常与恢复、重启卸载和日志轮转复测。
 - [W7 最终性能与树莓派长稳报告](benchmark.md) 汇总双平台对照、五模块能力、内核成本、IPC 和安装版四小时验收。
 - [W7 内核资源与事件核对](docs/w7-bpf.md) 说明预设容量、突发专项和 Benchmark 的 `--kernel-metrics`。
 - [W7 用户态分析管线与 embedded 对照](docs/w7-embedded.md) 提供[五模块部署示例](config/embedded.conf.example)、离线回放数据和单因素实采命令。
