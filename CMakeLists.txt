@@ -27,13 +27,9 @@ endif()
 function(add_bpf_probe module default_target)
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/bpf/${module}.bpf.c")
     set(object "${CMAKE_CURRENT_BINARY_DIR}/${module}.bpf.o")
-    set(warnings)
-    if(module STREQUAL "io")
-        set(warnings -Wall -Werror)
-    endif()
     add_custom_command(
         OUTPUT "${object}"
-        COMMAND ${CLANG_EXECUTABLE} -g -O2 ${warnings} -target bpf -D__TARGET_ARCH_${BPF_TARGET_ARCH}
+        COMMAND ${CLANG_EXECUTABLE} -g -O2 -Wall -Werror -target bpf -D__TARGET_ARCH_${BPF_TARGET_ARCH}
             -I${CMAKE_CURRENT_SOURCE_DIR}/bpf/include -I${CMAKE_CURRENT_SOURCE_DIR}/include
             -c "${source}" -o "${object}"
         DEPENDS "${source}" bpf/include/bpf_common.h bpf/include/vmlinux.h include/event.h ${ARGN}

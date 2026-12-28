@@ -1,6 +1,7 @@
 """CTest 在临时目录试装当前构建，不调用宿主 systemd，也不需要 BPF 权限。"""
 
 from pathlib import Path
+import os
 import runpy
 import subprocess
 import sys
@@ -25,10 +26,37 @@ class ServiceTest(unittest.TestCase):
 
     def manage(self, *args, success=True):
         """测试从其他工作目录调用正式管理入口，返回输出供失败用例核对原因。"""
-        result = subprocess.run([sys.executable, SCRIPT, *args, "--root", self.root],
+        action, *options = args
+        result = subprocess.run(["bash", SCRIPT.with_name(action + ".sh"), *options, "--root", self.root],
                                 cwd="/", text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode == 0, success, result.stderr)
         return result
+
+    def test_release_entry_errors(self):
+        """在空根检查入口拒绝错误参数及缺失产物，普通用户不能直接管理本机服务。"""
+        result = self.manage("install", self.root / "missing", success=False)
+        self.assertIn("CMakeCache.txt", result.stderr)
+        self.manage("uninstall", BUILD, success=False)
+        self.assertEqual(list(self.root.iterdir()), [])
+        if os.geteuid() != 0:
+            for action in ("install", "uninstall"):
+                result = subprocess.run(["bash", SCRIPT.with_name(action + ".sh")], cwd="/",
+                                        text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("需要 root 权限", result.stderr)
+
+    def test_build_preflight(self):
+        """模拟不支持 BPF 的 clang，要求构建入口在生成内核头和配置项目之前退出。"""
+        clang = self.root / "clang"
+        clang.write_text("#!/bin/sh\nexit 1\n")
+        clang.chmod(0o755)
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", JOBS="1",
+                   BUILD_DIR=str(self.root / "build"))
+        result = subprocess.run(["bash", SCRIPT.with_name("build.sh"), "--core-only"], cwd="/",
+                                env=env, text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("不支持 BPF", result.stderr)
+        self.assertFalse((self.root / "build").exists())
 
     def test_install_update_uninstall(self):
         """核对产物、权限和初始开关，重装和卸载均须保留用户配置、额外探针和目录内的其他文件。"""

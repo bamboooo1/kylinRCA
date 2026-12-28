@@ -22,7 +22,7 @@ from check_shutdown import check_shutdown_sequence
 from pi_scenarios import utc_now, workload_plans, interrupted
 from validation_common import MODULES, QueryLog, require, run, save, stop_monitor, write_rules
 
-SHA = "24098f1327693058008abfdab20f62c31decdfae"
+W7_SHA = "24098f1327693058008abfdab20f62c31decdfae"
 
 
 @contextmanager
@@ -293,7 +293,8 @@ def main():
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--preflight", action="store_true", help="独立短测，仅验证流程，不计入四小时")
-    parser.set_defaults(mode="installed", socket=pi.SOCKET, target_sha=SHA, cases=MODULES, duration=16,
+    parser.add_argument("--target-sha", default=W7_SHA, help="被测提交的完整 SHA，省略时复测 W7 基线")
+    parser.set_defaults(mode="installed", socket=pi.SOCKET, cases=MODULES, duration=16,
                         warmup=5, cooldown=8, recovery=45, poll_ms=650, kernel_metrics=True, timeout=480,
                         ipc_rounds=250, ipc_interval_ms=250, io_mib=32, io_threshold_us=100, memory_mib=128,
                         lock_mode="contention", threads=8, hold_ms=500)
@@ -301,7 +302,8 @@ def main():
     args.build = args.build.resolve()
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True)
-    result = dict(started_utc=utc_now(), preflight=args.preflight, passed=False, phases=[],
+    result = dict(started_utc=utc_now(), preflight=args.preflight, target_sha=args.target_sha,
+                  passed=False, phases=[],
                   script_sha256=bench.digest(Path(__file__)), min_free_bytes=shutil.disk_usage(output).free)
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGALRM, bench.timed_out)
