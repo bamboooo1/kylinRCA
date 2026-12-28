@@ -39,6 +39,7 @@ struct {
     __type(value, __u64);
 } ringbuf_submit_seq SEC(".maps");
 
+/* 调度探针按异常类型更新当前 CPU 的计数，供用户态汇总。查表失败时跳过本次计数。 */
 static __always_inline void inc_cpu_stat(__u32 key)
 {
     __u64 *value = bpf_map_lookup_elem(&cpu_stats, &key);
@@ -83,14 +84,6 @@ static __always_inline int ignored(__u32 pid, __u32 tid)
     __u32 zero = 0;
     __u32 *tracer = bpf_map_lookup_elem(&config_map, &zero);
     return !pid || !tid || (tracer && pid == *tracer);
-}
-
-static __always_inline void bad_timestamp(__u32 key, __u32 tid,
-                                          __u64 start, __u64 end)
-{
-    __u64 *count = bpf_map_lookup_elem(&cpu_stats, &key);
-    if (count && ++(*count) <= 5)
-        bpf_printk("CPU_BAD tid=%u start=%llu end=%llu", tid, start, end);
 }
 
 static __always_inline void emit_cpu_event(__u32 pid, __u32 tid, __u32 kind,
@@ -149,8 +142,7 @@ static __always_inline void runtime_switch(__u32 kernel_tid, __u32 pid, __u32 ti
             local.completed_ns += elapsed;
             emit_cpu_event(pid, tid, CPU_EVENT_ONCPU_TIME, elapsed, now);
         } else
-            bad_timestamp(CPU_STAT_BAD_ONCPU_TIMESTAMP, tid,
-                          local.running_since_ns, now);
+            inc_cpu_stat(CPU_STAT_BAD_ONCPU_TIMESTAMP);
         local.running_since_ns = 0;
     } else {
         inc_cpu_stat(CPU_STAT_ONCPU_MISS);
@@ -228,8 +220,7 @@ int handle_sched_switch(struct bpf_raw_tracepoint_args *ctx)
                     emit_cpu_event(np, nt, CPU_EVENT_RUNQUEUE_DELAY,
                                    measured_end - start.time_ns, measured_end);
                 else
-                    bad_timestamp(CPU_STAT_BAD_RUNQUEUE_TIMESTAMP, nt,
-                                  start.time_ns, measured_end);
+                    inc_cpu_stat(CPU_STAT_BAD_RUNQUEUE_TIMESTAMP);
             }
             bpf_map_delete_elem(&runnable_ts_map, &nk);
         } else {

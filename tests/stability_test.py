@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -55,6 +56,23 @@ class StabilityTest(unittest.TestCase):
 
 
 class PiEnduranceTest(unittest.TestCase):
+    def test_target_sha(self):
+        """从真实命令行入口核对默认 W7 和指定候选版本。安装前模拟中止，不接触宿主服务。"""
+        for override, expected in (([], endurance.W7_SHA), (["--target-sha", "a" * 40], "a" * 40)):
+            with TemporaryDirectory() as tmp:
+                out = Path(tmp) / "run"
+                argv = ["check_pi_endurance.py", "--build", tmp, "--output", str(out), "--preflight", *override]
+                space = SimpleNamespace(free=2**31)
+                with patch.object(sys, "argv", argv), patch.object(endurance.signal, "signal"), \
+                        patch.object(endurance.shutil, "disk_usage", return_value=space), \
+                        patch.object(endurance, "configured", side_effect=RuntimeError("停止试装")) as start:
+                    with self.assertRaisesRegex(RuntimeError, "停止试装"):
+                        endurance.main()
+                self.assertEqual(start.call_args.args[0].target_sha, expected)
+                result = json.loads((out / "results.json").read_text())
+                self.assertEqual(result["target_sha"], expected)
+                self.assertFalse(result["passed"])
+
     def setUp(self):
         """为每次验收准备独立的报告文件与双空闲区间，避免依赖真实设备和 root 权限。"""
         folder = TemporaryDirectory()

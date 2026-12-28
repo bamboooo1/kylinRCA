@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -198,6 +199,8 @@ if __name__ == "__main__":
         parser.error("离线目录不能是 /")
     if args.root is None and os.geteuid() != 0:
         parser.error("操作本机服务需要 root 权限，离线试装请指定 --root")
+    if args.root is None and (not shutil.which("systemctl") or not Path("/run/systemd/system").is_dir()):
+        parser.error("本机安装或卸载需要 systemd 和 systemctl，离线试装请指定 --root")
     try:
         manage(args.root.resolve() if args.root else Path("/"), args.build)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
