@@ -86,4 +86,44 @@ sudo python3 -B scripts/benchmark.py --mode isolated --profile embedded --kernel
   --cases idle cpu syscall lock io memory ipc churn --output "/tmp/krca77-$(date +%s%N)"
 ```
 
-对照时将 build、target-sha 指向相应构建和源码，老版及 full 取前五个场景。Pi 根据实际内存余量选择限额，保留设备和阈值差异。当前仅有本机实测，Pi 上仍需核对页大小、容量回读、事件损失、诊断及恢复。
+对照时将 build、target-sha 指向相应构建和源码，老版及 full 取前五个场景。Pi 根据实际内存余量选择限额，保留设备和阈值差异。
+
+## 2026-12-26 树莓派独立复核
+
+Raspberry Pi 3 B+，Debian 13，ARM64 四核，4 KiB 页，运行内核 `6.18.60-v8-kylinrca-btf+`。
+使用与 [#74 对照](w7-comparison-pi.md) 相同的 `24098f1327693058008abfdab20f62c31decdfae`
+和 BTF。独立完整构建，CTest 35/35。真实探针通过 verifier 并挂载，三轮模拟第二次 attach 失败后均完成回收与重新挂载。
+Syscall 的 PID/TID、自过滤、子进程及退出清理检查通过，双信号停机回归通过。
+
+[逐场计数和 Map 明细](w7-bpf-pi.json)按上述归属方法保存。四次单独启动的 embedded 实例均为 24 张 Map，
+合计 3,608,104 字节。与 #74 同一候选 full 的 11,079,208 字节比较，减少 67.43%。
+两种预设都已经移除 CPU 冗余表，不能把预设差额全部算到这一处优化。
+
+| 独立负载 | 模块 Map 字节 | 环 KiB | 该模块上报条数 | 条/s | 命中对象 | 触发 / 恢复 ms |
+|---|---:|---:|---:|---:|---|---:|
+| CPU | 1428776 | 256 | 3628 | 347.1 | PID/TID 2809 | 2850 / 2456 |
+| Syscall | 934776 | 512 | 27205 | 2602.1 | PID 2976 | 837 / 2458 |
+| Lock | 572928 | 128 | 107 | 10.3 | PID 3173 的竞争锁 | 786 / 6489 |
+| I/O | 671624 | 128 | 390 | 35.7 | 临时 loop 7:1 | 4858 / 6035 |
+
+每场目标负载约 10 秒，资源采样 1 秒，四场都命中预期诊断并恢复，无预计缺样。
+四个模块已计数的 Map 更新和删除失败、环预留失败、入口及跨窗丢弃均为 0。
+Syscall 的 98,688 次进入包含 71,389 次过滤，另有 91 次线程退出清理。Lock 的 331 次 futex 进入中，
+等待进入和配对退出各 107 次。I/O 仅向 32 MiB 临时镜像上的 loop 写入，实测 4.00 MiB/s，结束后回收。
+目标 issue、complete 和 emitted 都为 390，另有 23 次 unmatched。设备过滤发生在 issue 端，
+complete 仍可能收到其他设备或挂载前的完成通知，无法由该计数判定目标设备丢失了 23 条。
+
+单独禁止消费并突发 6,000 次目标调用，256 KiB 三轮命中 4679、4620、4679，环预留失败 1324、1398、1324。
+512 KiB 三轮各命中 6000，预留失败均为 0。目标调用按进程匹配，环统计覆盖探针所见系统活动，两者分母不同。
+这项人为制造的溢出与上表正常消费分开报告。原始构建和验收记录位于 Pi 的
+`~/krca79-24098f1/{build.log,bpf/,shutdown/}`，本节 JSON 附原始文件校验值。
+
+按上方命令构建、运行 CTest、实挂载和身份检查后，在候选源码根目录执行以下命令。
+
+```bash
+for i in 1 2 3; do sudo build/kylinrca_syscall_pid_test --burst; done
+sudo python3 -B scripts/check_daemon.py --build build --suite shutdown
+sudo python3 -B scripts/benchmark.py --mode isolated --build build --target-sha "$(git rev-parse HEAD)" \
+  --profile embedded --kernel-metrics --cases cpu syscall lock io --duration 10 --cooldown 6 \
+  --output "/tmp/krca77-pi-$(date +%s%N)"
+```

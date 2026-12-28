@@ -1,0 +1,1025 @@
+{
+  "arch": "aarch64",
+  "kernel": "6.18.60-v8-kylinrca-btf+",
+  "target_sha": "24098f1327693058008abfdab20f62c31decdfae",
+  "target_status": "",
+  "btf_sha256": "18221ecb06decb9c27a534002f10887f761c52cc3b90f0da8e170032f356f0fe",
+  "cpus": 4,
+  "arguments": [
+    "--mode",
+    "isolated",
+    "--build",
+    "build",
+    "--target-sha",
+    "24098f1327693058008abfdab20f62c31decdfae",
+    "--profile",
+    "embedded",
+    "--kernel-metrics",
+    "--cases",
+    "cpu",
+    "syscall",
+    "lock",
+    "io",
+    "--duration",
+    "10",
+    "--cooldown",
+    "6",
+    "--output",
+    "../bpf"
+  ],
+  "artifacts": {
+    "kylinrcad": "3eafe9ccbbb62e6d8f468713771b5e6a7031bc022d73d97cd0bbab8fbcafa1b2",
+    "kylinrca_client": "9eb417785aa5842940470800ecf699bf2f6a38a7d19b8a86ad53d5bb2d8046d4",
+    "syscall.bpf.o": "32f48d935d2f93eef1f8efbdb15f6331403e7f633bbfa7f292b837bbc17b95e2",
+    "cpu.bpf.o": "bce8ab99b5184c298eee6d04dee44ac4077175ba45558967164e9ec6173345e8",
+    "lock.bpf.o": "fd29edb12fc1c64d932675f44fbc7c90e28954b32f1ad92fbcb1b676b90e910b",
+    "io.bpf.o": "aa67372088f47bfeefcb491539c2d75abd7a0dc9d8a8f9e6f5ad9f543d895cae",
+    "kylinrca_lock_test": "a46178e023d950ec84ee94950039e3dbbcb52baa2f0f8ed3afc8e21c18553501"
+  },
+  "page_size": 4096,
+  "sha256": {
+    "bpf-results.json": "7d883eb784aec02d5931d1e23d4389e73e33e7a739f19b136e5fe3e92763e95e",
+    "bpf-environment.json": "92bd94e5c6c40a2b0d213b322bcfde0192d9a7e1e7133df9a0ef659bdfd7dd0d",
+    "build.log": "1395dde2e3c107822d4c13eee8fdbd2eafda2b8533622216ee503bb3ee4afa8d"
+  },
+  "burst": [
+    {
+      "ring_bytes": 262144,
+      "matched": 4679,
+      "calls": 6000,
+      "ringbuf_drop": 1324
+    },
+    {
+      "ring_bytes": 524288,
+      "matched": 6000,
+      "calls": 6000,
+      "ringbuf_drop": 0
+    },
+    {
+      "ring_bytes": 262144,
+      "matched": 4620,
+      "calls": 6000,
+      "ringbuf_drop": 1398
+    },
+    {
+      "ring_bytes": 524288,
+      "matched": 6000,
+      "calls": 6000,
+      "ringbuf_drop": 0
+    },
+    {
+      "ring_bytes": 262144,
+      "matched": 4679,
+      "calls": 6000,
+      "ringbuf_drop": 1324
+    },
+    {
+      "ring_bytes": 524288,
+      "matched": 6000,
+      "calls": 6000,
+      "ringbuf_drop": 0
+    }
+  ],
+  "maps": [
+    {
+      "id": 195,
+      "type": "array",
+      "name": "namespace_confi",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 1,
+      "bytes_memlock": 320,
+      "frozen": 0,
+      "btf_id": 223,
+      "module": "syscall"
+    },
+    {
+      "id": 196,
+      "type": "array",
+      "name": "config_map",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 4,
+      "max_entries": 1,
+      "bytes_memlock": 320,
+      "frozen": 0,
+      "btf_id": 223,
+      "module": "syscall"
+    },
+    {
+      "id": 197,
+      "type": "hash",
+      "name": "start_map",
+      "flags": 0,
+      "bytes_key": 8,
+      "bytes_value": 24,
+      "max_entries": 4096,
+      "bytes_memlock": 394592,
+      "frozen": 0,
+      "btf_id": 223,
+      "module": "syscall"
+    },
+    {
+      "id": 198,
+      "type": "ringbuf",
+      "name": "events",
+      "flags": 0,
+      "bytes_key": 0,
+      "bytes_value": 0,
+      "max_entries": 524288,
+      "bytes_memlock": 538952,
+      "frozen": 0,
+      "btf_id": 223,
+      "module": "syscall"
+    },
+    {
+      "id": 199,
+      "type": "percpu_array",
+      "name": "syscall_stats",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 7,
+      "bytes_memlock": 592,
+      "frozen": 0,
+      "btf_id": 223,
+      "module": "syscall"
+    },
+    {
+      "id": 201,
+      "type": "hash",
+      "name": "runnable_ts_map",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 16,
+      "max_entries": 4096,
+      "bytes_memlock": 361792,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 202,
+      "type": "hash",
+      "name": "task_ids",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 16,
+      "max_entries": 4096,
+      "bytes_memlock": 361792,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 203,
+      "type": "hash",
+      "name": "runtime_map",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 32,
+      "max_entries": 4096,
+      "bytes_memlock": 427392,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 204,
+      "type": "ringbuf",
+      "name": "events",
+      "flags": 0,
+      "bytes_key": 0,
+      "bytes_value": 0,
+      "max_entries": 262144,
+      "bytes_memlock": 275784,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 205,
+      "type": "array",
+      "name": "config_map",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 4,
+      "max_entries": 1,
+      "bytes_memlock": 320,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 206,
+      "type": "array",
+      "name": "namespace_confi",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 1,
+      "bytes_memlock": 320,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 207,
+      "type": "percpu_array",
+      "name": "cpu_stats",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 9,
+      "bytes_memlock": 672,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 208,
+      "type": "percpu_array",
+      "name": "ringbuf_submit_",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 1,
+      "bytes_memlock": 352,
+      "frozen": 0,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 210,
+      "type": "array",
+      "name": "cpu.rodata",
+      "flags": 128,
+      "bytes_key": 4,
+      "bytes_value": 35,
+      "max_entries": 1,
+      "bytes_memlock": 352,
+      "frozen": 1,
+      "btf_id": 224,
+      "module": "cpu"
+    },
+    {
+      "id": 212,
+      "type": "array",
+      "name": "lock_config",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 32,
+      "max_entries": 1,
+      "bytes_memlock": 344,
+      "frozen": 0,
+      "btf_id": 225,
+      "module": "lock"
+    },
+    {
+      "id": 213,
+      "type": "hash",
+      "name": "start_map",
+      "flags": 0,
+      "bytes_key": 8,
+      "bytes_value": 32,
+      "max_entries": 4096,
+      "bytes_memlock": 427392,
+      "frozen": 0,
+      "btf_id": 225,
+      "module": "lock"
+    },
+    {
+      "id": 214,
+      "type": "ringbuf",
+      "name": "events",
+      "flags": 0,
+      "bytes_key": 0,
+      "bytes_value": 0,
+      "max_entries": 131072,
+      "bytes_memlock": 144200,
+      "frozen": 0,
+      "btf_id": 225,
+      "module": "lock"
+    },
+    {
+      "id": 215,
+      "type": "array",
+      "name": "config_map",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 4,
+      "max_entries": 1,
+      "bytes_memlock": 320,
+      "frozen": 0,
+      "btf_id": 225,
+      "module": "lock"
+    },
+    {
+      "id": 216,
+      "type": "percpu_array",
+      "name": "lock_stats",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 9,
+      "bytes_memlock": 672,
+      "frozen": 0,
+      "btf_id": 225,
+      "module": "lock"
+    },
+    {
+      "id": 217,
+      "type": "array",
+      "name": "io_config",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 12,
+      "max_entries": 1,
+      "bytes_memlock": 328,
+      "frozen": 0,
+      "btf_id": 226,
+      "module": "io"
+    },
+    {
+      "id": 218,
+      "type": "hash",
+      "name": "io_starts",
+      "flags": 0,
+      "bytes_key": 8,
+      "bytes_value": 56,
+      "max_entries": 4096,
+      "bytes_memlock": 525792,
+      "frozen": 0,
+      "btf_id": 226,
+      "module": "io"
+    },
+    {
+      "id": 219,
+      "type": "ringbuf",
+      "name": "events",
+      "flags": 0,
+      "bytes_key": 0,
+      "bytes_value": 0,
+      "max_entries": 131072,
+      "bytes_memlock": 144200,
+      "frozen": 0,
+      "btf_id": 226,
+      "module": "io"
+    },
+    {
+      "id": 220,
+      "type": "percpu_array",
+      "name": "io_stats",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 12,
+      "bytes_memlock": 792,
+      "frozen": 0,
+      "btf_id": 226,
+      "module": "io"
+    },
+    {
+      "id": 221,
+      "type": "percpu_array",
+      "name": "io_lifecycle_st",
+      "flags": 0,
+      "bytes_key": 4,
+      "bytes_value": 8,
+      "max_entries": 5,
+      "bytes_memlock": 512,
+      "frozen": 0,
+      "btf_id": 226,
+      "module": "io"
+    }
+  ],
+  "cases": [
+    {
+      "name": "cpu",
+      "outcome": "passed",
+      "started_utc": "2026-12-26T08:32:48.098243+00:00",
+      "ended_utc": "2026-12-26T08:33:11.198945+00:00",
+      "daemon_pid": 2752,
+      "diagnosis_snapshot": 4,
+      "trigger_ms": 2849.55903,
+      "recovery": {
+        "snapshot_id": 9,
+        "observed_ns": 433683639229,
+        "elapsed_ms": 2455.975527
+      },
+      "instance_peaks": {
+        "queue": 188,
+        "pending": 11
+      },
+      "cleanup": {
+        "child_reaped": true,
+        "socket_removed": true,
+        "daemon_exit": 0
+      },
+      "diagnosis": "CPU_HIGH_USAGE",
+      "target": {
+        "kind": "thread",
+        "pid": 2809,
+        "tid": 2809
+      },
+      "programs": {
+        "237": "handle_sys_enter",
+        "238": "handle_sys_exit",
+        "239": "handle_syscall_thread_exit",
+        "243": "handle_sched_wakeup",
+        "245": "handle_sched_wakeup_new",
+        "246": "handle_sched_switch",
+        "247": "handle_sched_free",
+        "249": "handle_lock_enter",
+        "250": "handle_lock_exit",
+        "251": "handle_lock_thread_exit",
+        "253": "handle_io_free",
+        "254": "handle_io_issue",
+        "255": "handle_io_complete",
+        "256": "handle_io_requeue"
+      },
+      "map_ids": [
+        195,
+        196,
+        197,
+        198,
+        199,
+        201,
+        202,
+        203,
+        204,
+        205,
+        206,
+        207,
+        208,
+        210,
+        212,
+        213,
+        214,
+        215,
+        216,
+        217,
+        218,
+        219,
+        220,
+        221
+      ],
+      "duration_ns": 10453490119,
+      "kernel": {
+        "syscall": {
+          "delta": {
+            "enter": 50465,
+            "filtered": 39648,
+            "start_update_fail": 0,
+            "emitted": 10737,
+            "ringbuf_drop": 0,
+            "thread_exit_cleanup": 79,
+            "delete_fail": 0
+          },
+          "emitted_per_sec": 1027.1210741840853
+        },
+        "cpu": {
+          "delta": {
+            "wakeup_update_fail": 0,
+            "wakeup_miss": 0,
+            "oncpu_update_fail": 0,
+            "oncpu_miss": 0,
+            "requeue_update_fail": 0,
+            "ringbuf_drop": 0,
+            "delete_fail": 0,
+            "bad_runqueue_timestamp": 0,
+            "bad_oncpu_timestamp": 0,
+            "emitted": 3628
+          },
+          "emitted_per_sec": 347.06112108967693
+        },
+        "lock": {
+          "delta": {
+            "futex_enter": 79,
+            "wait_enter": 0,
+            "wait_exit": 0,
+            "start_update_fail": 0,
+            "start_miss": 0,
+            "delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "thread_exit_cleanup": 0,
+            "emitted": 0
+          },
+          "emitted_per_sec": 0.0
+        },
+        "io": {
+          "delta": {
+            "issue": 6,
+            "complete": 6,
+            "partial": 0,
+            "requeue": 0,
+            "unmatched": 0,
+            "map_update_fail": 0,
+            "map_delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "read_fail": 0,
+            "emitted": 6,
+            "reissue": 0
+          },
+          "emitted_per_sec": 0.5739709830590026
+        }
+      },
+      "load": {
+        "samples": 11,
+        "missing_estimate": 0,
+        "cpu_percent": {
+          "n": 10,
+          "mean": 5.399991861017787,
+          "p95": 6.00016330044438,
+          "peak": 6.00016330044438
+        },
+        "rss_kib": {
+          "n": 11,
+          "mean": 7900.727272727273,
+          "p95": 8132,
+          "peak": 8132
+        },
+        "queue_dropped": 0,
+        "pending_dropped": 0
+      }
+    },
+    {
+      "name": "syscall",
+      "outcome": "passed",
+      "started_utc": "2026-12-26T08:33:11.218331+00:00",
+      "ended_utc": "2026-12-26T08:33:34.309929+00:00",
+      "daemon_pid": 2934,
+      "diagnosis_snapshot": 3,
+      "trigger_ms": 836.635159,
+      "recovery": {
+        "snapshot_id": 9,
+        "observed_ns": 456757059565,
+        "elapsed_ms": 2457.912958
+      },
+      "instance_peaks": {
+        "queue": 166,
+        "pending": 47
+      },
+      "cleanup": {
+        "child_reaped": true,
+        "socket_removed": true,
+        "daemon_exit": 0
+      },
+      "diagnosis": "SYSCALL_ERROR_BURST",
+      "target": {
+        "kind": "process",
+        "pid": 2976
+      },
+      "programs": {
+        "262": "handle_sys_enter",
+        "263": "handle_sys_exit",
+        "264": "handle_syscall_thread_exit",
+        "268": "handle_sched_wakeup",
+        "270": "handle_sched_wakeup_new",
+        "271": "handle_sched_switch",
+        "272": "handle_sched_free",
+        "274": "handle_lock_enter",
+        "275": "handle_lock_exit",
+        "276": "handle_lock_thread_exit",
+        "278": "handle_io_free",
+        "279": "handle_io_issue",
+        "280": "handle_io_complete",
+        "281": "handle_io_requeue"
+      },
+      "map_ids": [
+        222,
+        223,
+        224,
+        225,
+        226,
+        228,
+        229,
+        230,
+        231,
+        232,
+        233,
+        234,
+        235,
+        237,
+        239,
+        240,
+        241,
+        242,
+        243,
+        244,
+        245,
+        246,
+        247,
+        248
+      ],
+      "duration_ns": 10454957006,
+      "kernel": {
+        "syscall": {
+          "delta": {
+            "enter": 98688,
+            "filtered": 71389,
+            "start_update_fail": 0,
+            "emitted": 27205,
+            "ringbuf_drop": 0,
+            "thread_exit_cleanup": 91,
+            "delete_fail": 0
+          },
+          "emitted_per_sec": 2602.114956990001
+        },
+        "cpu": {
+          "delta": {
+            "wakeup_update_fail": 0,
+            "wakeup_miss": 0,
+            "oncpu_update_fail": 0,
+            "oncpu_miss": 0,
+            "requeue_update_fail": 0,
+            "ringbuf_drop": 0,
+            "delete_fail": 0,
+            "bad_runqueue_timestamp": 0,
+            "bad_oncpu_timestamp": 0,
+            "emitted": 6698
+          },
+          "emitted_per_sec": 640.6530410556525
+        },
+        "lock": {
+          "delta": {
+            "futex_enter": 126,
+            "wait_enter": 0,
+            "wait_exit": 0,
+            "start_update_fail": 0,
+            "start_miss": 0,
+            "delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "thread_exit_cleanup": 0,
+            "emitted": 0
+          },
+          "emitted_per_sec": 0.0
+        },
+        "io": {
+          "delta": {
+            "issue": 25,
+            "complete": 25,
+            "partial": 0,
+            "requeue": 0,
+            "unmatched": 0,
+            "map_update_fail": 0,
+            "map_delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "read_fail": 0,
+            "emitted": 25,
+            "reissue": 0
+          },
+          "emitted_per_sec": 2.391210215943761
+        }
+      },
+      "load": {
+        "samples": 11,
+        "missing_estimate": 0,
+        "cpu_percent": {
+          "n": 10,
+          "mean": 9.299961625055419,
+          "p95": 17.9993871568661,
+          "peak": 17.9993871568661
+        },
+        "rss_kib": {
+          "n": 11,
+          "mean": 7854.181818181818,
+          "p95": 8080,
+          "peak": 8080
+        },
+        "queue_dropped": 0,
+        "pending_dropped": 0
+      }
+    },
+    {
+      "name": "lock",
+      "outcome": "passed",
+      "started_utc": "2026-12-26T08:33:34.330582+00:00",
+      "ended_utc": "2026-12-26T08:33:57.755421+00:00",
+      "daemon_pid": 3131,
+      "diagnosis_snapshot": 3,
+      "trigger_ms": 786.02517,
+      "recovery": {
+        "snapshot_id": 11,
+        "observed_ns": 483851881309,
+        "elapsed_ms": 6489.056785
+      },
+      "instance_peaks": {
+        "queue": 175,
+        "pending": 2
+      },
+      "cleanup": {
+        "child_reaped": true,
+        "socket_removed": true,
+        "daemon_exit": 0
+      },
+      "diagnosis": "LOCK_CONTENTION",
+      "target": {
+        "kind": "lock",
+        "pid": 3173,
+        "lock_addr": "0x55b6a4e2b0"
+      },
+      "programs": {
+        "287": "handle_sys_enter",
+        "288": "handle_sys_exit",
+        "289": "handle_syscall_thread_exit",
+        "293": "handle_sched_wakeup",
+        "295": "handle_sched_wakeup_new",
+        "296": "handle_sched_switch",
+        "297": "handle_sched_free",
+        "299": "handle_lock_enter",
+        "300": "handle_lock_exit",
+        "301": "handle_lock_thread_exit",
+        "303": "handle_io_free",
+        "304": "handle_io_issue",
+        "305": "handle_io_complete",
+        "306": "handle_io_requeue"
+      },
+      "map_ids": [
+        249,
+        250,
+        251,
+        252,
+        253,
+        255,
+        256,
+        257,
+        258,
+        259,
+        260,
+        261,
+        262,
+        264,
+        266,
+        267,
+        268,
+        269,
+        270,
+        271,
+        272,
+        273,
+        274,
+        275
+      ],
+      "duration_ns": 10427991022,
+      "kernel": {
+        "syscall": {
+          "delta": {
+            "enter": 78461,
+            "filtered": 57303,
+            "start_update_fail": 0,
+            "emitted": 20977,
+            "ringbuf_drop": 0,
+            "thread_exit_cleanup": 176,
+            "delete_fail": 0
+          },
+          "emitted_per_sec": 2011.605107421428
+        },
+        "cpu": {
+          "delta": {
+            "wakeup_update_fail": 0,
+            "wakeup_miss": 0,
+            "oncpu_update_fail": 0,
+            "oncpu_miss": 0,
+            "requeue_update_fail": 0,
+            "ringbuf_drop": 0,
+            "delete_fail": 0,
+            "bad_runqueue_timestamp": 0,
+            "bad_oncpu_timestamp": 0,
+            "emitted": 6438
+          },
+          "emitted_per_sec": 617.3768261228562
+        },
+        "lock": {
+          "delta": {
+            "futex_enter": 331,
+            "wait_enter": 107,
+            "wait_exit": 107,
+            "start_update_fail": 0,
+            "start_miss": 0,
+            "delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "thread_exit_cleanup": 0,
+            "emitted": 107
+          },
+          "emitted_per_sec": 10.260845044291024
+        },
+        "io": {
+          "delta": {
+            "issue": 57,
+            "complete": 57,
+            "partial": 0,
+            "requeue": 0,
+            "unmatched": 0,
+            "map_update_fail": 0,
+            "map_delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "read_fail": 0,
+            "emitted": 57,
+            "reissue": 0
+          },
+          "emitted_per_sec": 5.466057640416714
+        }
+      },
+      "load": {
+        "samples": 11,
+        "missing_estimate": 0,
+        "cpu_percent": {
+          "n": 10,
+          "mean": 7.9002707069245535,
+          "p95": 24.0036655997737,
+          "peak": 24.0036655997737
+        },
+        "rss_kib": {
+          "n": 11,
+          "mean": 7940.0,
+          "p95": 8376,
+          "peak": 8376
+        },
+        "queue_dropped": 0,
+        "pending_dropped": 0
+      }
+    },
+    {
+      "name": "io",
+      "outcome": "passed",
+      "started_utc": "2026-12-26T08:33:57.777347+00:00",
+      "ended_utc": "2026-12-26T08:34:21.309643+00:00",
+      "daemon_pid": 3400,
+      "diagnosis_snapshot": 5,
+      "trigger_ms": 4857.841451,
+      "recovery": {
+        "snapshot_id": 11,
+        "observed_ns": 507374274592,
+        "elapsed_ms": 6034.683464
+      },
+      "instance_peaks": {
+        "queue": 482,
+        "pending": 10
+      },
+      "cleanup": {
+        "child_reaped": true,
+        "socket_removed": true,
+        "daemon_exit": 0,
+        "image_removed": true
+      },
+      "diagnosis": "IO_LATENCY",
+      "target": {
+        "kind": "device",
+        "dev_major": 7,
+        "dev_minor": 1
+      },
+      "programs": {
+        "312": "handle_sys_enter",
+        "313": "handle_sys_exit",
+        "314": "handle_syscall_thread_exit",
+        "318": "handle_sched_wakeup",
+        "320": "handle_sched_wakeup_new",
+        "321": "handle_sched_switch",
+        "322": "handle_sched_free",
+        "324": "handle_lock_enter",
+        "325": "handle_lock_exit",
+        "326": "handle_lock_thread_exit",
+        "328": "handle_io_free",
+        "329": "handle_io_issue",
+        "330": "handle_io_complete",
+        "331": "handle_io_requeue"
+      },
+      "map_ids": [
+        276,
+        277,
+        278,
+        279,
+        280,
+        282,
+        283,
+        284,
+        285,
+        286,
+        287,
+        288,
+        289,
+        291,
+        293,
+        294,
+        295,
+        296,
+        297,
+        298,
+        299,
+        300,
+        301,
+        302
+      ],
+      "duration_ns": 10918412537,
+      "kernel": {
+        "syscall": {
+          "delta": {
+            "enter": 104347,
+            "filtered": 76896,
+            "start_update_fail": 0,
+            "emitted": 27340,
+            "ringbuf_drop": 0,
+            "thread_exit_cleanup": 113,
+            "delete_fail": 0
+          },
+          "emitted_per_sec": 2504.0270192531193
+        },
+        "cpu": {
+          "delta": {
+            "wakeup_update_fail": 0,
+            "wakeup_miss": 0,
+            "oncpu_update_fail": 0,
+            "oncpu_miss": 0,
+            "requeue_update_fail": 0,
+            "ringbuf_drop": 0,
+            "delete_fail": 0,
+            "bad_runqueue_timestamp": 0,
+            "bad_oncpu_timestamp": 0,
+            "emitted": 12593
+          },
+          "emitted_per_sec": 1153.372796395557
+        },
+        "lock": {
+          "delta": {
+            "futex_enter": 155,
+            "wait_enter": 9,
+            "wait_exit": 9,
+            "start_update_fail": 0,
+            "start_miss": 0,
+            "delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "thread_exit_cleanup": 0,
+            "emitted": 9
+          },
+          "emitted_per_sec": 0.8242956537409684
+        },
+        "io": {
+          "delta": {
+            "issue": 390,
+            "complete": 390,
+            "partial": 0,
+            "requeue": 0,
+            "unmatched": 23,
+            "map_update_fail": 0,
+            "map_delete_fail": 0,
+            "ringbuf_drop": 0,
+            "bad_timestamp": 0,
+            "read_fail": 0,
+            "emitted": 390,
+            "reissue": 0
+          },
+          "emitted_per_sec": 35.719478328775295
+        }
+      },
+      "load": {
+        "samples": 11,
+        "missing_estimate": 0,
+        "cpu_percent": {
+          "n": 10,
+          "mean": 9.599985196781528,
+          "p95": 14.0000868005382,
+          "peak": 14.0000868005382
+        },
+        "rss_kib": {
+          "n": 11,
+          "mean": 7992.727272727273,
+          "p95": 8604,
+          "peak": 8604
+        },
+        "queue_dropped": 0,
+        "pending_dropped": 0
+      },
+      "fio": {
+        "fio_options": {
+          "ioengine": "libaio",
+          "direct": "1",
+          "rw": "randwrite",
+          "bs": "128k",
+          "size": "32m",
+          "iodepth": "4",
+          "numjobs": "1",
+          "time_based": "1",
+          "runtime": "10",
+          "group_reporting": "1",
+          "randrepeat": "1",
+          "rate": "4m",
+          "thread": "1",
+          "filename": "/dev/loop1"
+        },
+        "device": "7:1",
+        "runtime_ms": 10001,
+        "write_bytes": 41943040,
+        "write_mib_per_sec": 3.9996000399960003
+      }
+    }
+  ]
+}
